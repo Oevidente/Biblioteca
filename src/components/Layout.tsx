@@ -5,7 +5,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { isFirestoreQuotaExceeded } from '../lib/firebase';
 import { AuthModal } from './AuthModal';
-import favicon from '../img/favicon.png';
+import { InkoraLogo } from './InkoraLogo';
 
 function FlagIcon({
   lang,
@@ -181,12 +181,14 @@ export function Layout() {
         <div className="flex items-center space-x-3">
           <Link
             to="/"
-            className="w-10 h-10 flex items-center justify-center rounded-full overflow-hidden shadow-sm hover:scale-105 transition-transform shrink-0"
+            className="w-10 h-10 flex items-center justify-center rounded-full overflow-hidden shadow-sm hover:scale-105 transition-transform shrink-0 bg-[#121212]"
           >
-            <img
-              src={favicon}
+            <InkoraLogo
+              variant="symbol"
+              tone="light"
+              shaded
+              symbolClassName="w-7 h-7"
               alt="INKORA Logo"
-              className="w-full h-full object-cover"
             />
           </Link>
           <Link to="/" className="flex flex-col">
@@ -442,7 +444,14 @@ export function Layout() {
 
       <footer className="w-full bg-[#1A1A1A] dark:bg-[#0A0A0A] text-[#F5F5F0] flex items-center px-6 md:px-16 justify-between h-16 mt-auto">
         <div className="flex items-center space-x-3 md:space-x-6">
-          <span className="text-[9px] uppercase font-bold tracking-widest opacity-80">
+          <span className="inline-flex items-center gap-1.5 text-[9px] uppercase font-bold tracking-widest opacity-80">
+            <InkoraLogo
+              variant="symbol"
+              tone="light"
+              shaded={false}
+              symbolClassName="w-3.5 h-3.5 shrink-0"
+              alt="INKORA"
+            />
             {t('appBrand')}
           </span>
           {quotaExceeded ? (

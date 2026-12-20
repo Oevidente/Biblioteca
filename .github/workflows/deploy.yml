@@ -34,15 +34,14 @@ jobs:
         run: |
           set -e
           sudo apt-get update -qq
-          sudo apt-get install -y -qq imagemagick
+          sudo apt-get install -y -qq librsvg2-bin imagemagick
           mkdir -p public/icons
-          SRC=src/img/favicon.png
-          convert "$SRC" -resize 192x192 public/icons/icon-192.png
-          convert "$SRC" -resize 512x512 public/icons/icon-512.png
-          convert "$SRC" -gravity center -crop 3300x3300+0+0 +repage -resize 360x360 -background "#000000" -gravity center -extent 512x512 public/icons/maskable-512.png
-          convert "$SRC" -gravity center -crop 3300x3300+0+0 +repage -resize 180x180 public/icons/apple-touch-icon.png
-          # o public/favicon.png do repositorio esta corrompido (1o byte trocado): recria valido
-          convert "$SRC" -resize 512x512 public/favicon.png
+          rsvg-convert -w 192 -h 192 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/icon-192.png
+          rsvg-convert -w 512 -h 512 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/icon-512.png
+          rsvg-convert -w 512 -h 512 src/assets/brand/inkora-maskable-app-bg.svg -o public/icons/maskable-512.png
+          rsvg-convert -w 180 -h 180 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/apple-touch-icon.png
+          # o public/favicon.png do repositorio esta corrompido (1o byte trocado): recria valido (tambem usado como imagem OG)
+          rsvg-convert -w 512 -h 512 src/assets/brand/inkora-symbol-app-bg.svg -o public/favicon.png
           identify public/icons/*.png public/favicon.png
 
       - name: Build

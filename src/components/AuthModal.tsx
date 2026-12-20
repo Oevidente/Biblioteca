@@ -5,6 +5,7 @@ import { useLanguage } from "../contexts/LanguageContext";
 import { X, Lock, Mail, User as UserIcon, KeyRound, CheckCircle2, AlertCircle, ShieldCheck, Eye, EyeOff, AtSign, Award, BookOpen, MessageSquare, Moon, ListPlus, Globe, Feather } from "lucide-react";
 import { ACHIEVEMENTS, getUnlockedAchievements, unlockAchievement } from "../lib/achievements";
 import { db, collection, query, where, getDocs, doc, updateDoc } from "../lib/firebase";
+import { InkoraLogo } from "./InkoraLogo";
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -420,6 +421,26 @@ export function AuthModal({ isOpen, onClose, initialMode = "login" }: AuthModalP
           /* NOT LOGGED IN VIEWS */
           <div className="space-y-6">
             <div className="text-center">
+              <div className="mb-3 flex justify-center">
+                <InkoraLogo
+                  variant="vertical"
+                  tone="light"
+                  shaded={false}
+                  symbolClassName="w-11 h-11"
+                  wordmarkClassName="h-5 w-auto"
+                  className="hidden dark:inline-flex"
+                  alt="Inkora"
+                />
+                <InkoraLogo
+                  variant="vertical"
+                  tone="dark"
+                  shaded={false}
+                  symbolClassName="w-11 h-11"
+                  wordmarkClassName="h-5 w-auto"
+                  className="inline-flex dark:hidden"
+                  alt="Inkora"
+                />
+              </div>
               <h2 className="font-serif font-bold text-2xl tracking-tight">
                 {mode === "login" && t("enterLibrary")}
                 {mode === "register" && t("createAccount")}
