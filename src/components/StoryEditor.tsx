@@ -7,6 +7,7 @@ import React, {
   forwardRef,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { motion, AnimatePresence } from 'motion/react';
 import { useLanguage } from '../contexts/LanguageContext';
 import {
   Bold,
@@ -43,11 +44,9 @@ import {
   Sun,
   ChevronLeft,
   Search,
-  Heart,
   RotateCcw,
   RotateCw,
   Palette,
-  Baseline,
   ImagePlus,
   Images,
   Loader2,
@@ -63,7 +62,6 @@ import {
   ignoreWordInSession,
   isWordIgnored,
   detectLanguageFromText,
-  commonTypoRules,
   getCorrectionForWord,
   clearIgnoredWords,
   getIgnoredWordsCount,
@@ -180,6 +178,22 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
       return false;
     }
   });
+  const [isComposeChromeHidden, setIsComposeChromeHidden] = useState(false);
+  const lastCanvasScrollTopRef = useRef(0);
+  const lastWindowScrollYRef = useRef(0);
+  const typingRevealLockUntilRef = useRef(0);
+
+  const getScrollBehavior = (): ScrollBehavior =>
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? 'auto'
+      : 'smooth';
+
+  const revealComposeChrome = useCallback(() => {
+    typingRevealLockUntilRef.current = Date.now() + 1200;
+    setIsComposeChromeHidden(false);
+    setIsToolbarCollapsed(false);
+  }, []);
 
   useEffect(() => {
     try {
@@ -189,6 +203,34 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
       );
     } catch (e) {}
   }, [isToolbarCollapsed]);
+
+  useEffect(() => {
+    let rafId = 0;
+    lastWindowScrollYRef.current = window.scrollY;
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const currentY = window.scrollY;
+        const delta = currentY - lastWindowScrollYRef.current;
+        if (
+          delta > 12 &&
+          currentY > 120 &&
+          Date.now() > typingRevealLockUntilRef.current
+        ) {
+          setIsComposeChromeHidden((prev) => (prev ? prev : true));
+        } else if (delta < -12 || currentY <= 40) {
+          setIsComposeChromeHidden((prev) => (prev ? false : prev));
+        }
+        lastWindowScrollYRef.current = currentY;
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   // Advanced Typography & Themes synced with Reader
   const [fontFamily, setFontFamily] = useState<
@@ -314,6 +356,24 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
   // Text Color Picker (RF-19) & Recent Colors
   const [showColorPicker, setShowColorPicker] = useState<boolean>(false);
   const colorPickerRef = useRef<HTMLDivElement>(null);
+  const colorPickerPopoverRef = useRef<HTMLDivElement>(null);
+  const [colorPickerPosition, setColorPickerPosition] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const [activeFormats, setActiveFormats] = useState({
+    bold: false,
+    italic: false,
+    underline: false,
+    strikeThrough: false,
+    justifyLeft: false,
+    justifyCenter: false,
+    justifyRight: false,
+    justifyFull: false,
+    unorderedList: false,
+    orderedList: false,
+    block: 'p',
+  });
   const [recentColors, setRecentColors] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('inkora_recent_colors');
@@ -339,19 +399,50 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
     });
   };
 
+  const toggleColorPicker = () => {
+    if (showColorPicker) {
+      setShowColorPicker(false);
+      return;
+    }
+    const rect = colorPickerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const vvHeight = window.visualViewport?.height ?? window.innerHeight;
+      const vvTop = window.visualViewport?.offsetTop ?? 0;
+      const popoverWidth = Math.min(256, window.innerWidth - 24);
+      const left = Math.min(
+        window.innerWidth - popoverWidth - 12,
+        Math.max(12, rect.left),
+      );
+      const maxTop = vvTop + vvHeight - 280;
+      const top = Math.min(maxTop, rect.bottom + 8);
+      setColorPickerPosition({ top: Math.max(vvTop + 12, top), left });
+    }
+    setShowColorPicker(true);
+  };
+
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
       if (
         colorPickerRef.current &&
-        !colorPickerRef.current.contains(e.target as Node)
+        !colorPickerRef.current.contains(target) &&
+        (!colorPickerPopoverRef.current ||
+          !colorPickerPopoverRef.current.contains(target))
       ) {
         setShowColorPicker(false);
       }
     };
+    const handleViewportChange = () => {
+      setShowColorPicker(false);
+    };
     if (showColorPicker) {
       document.addEventListener('mousedown', handleClickOutside);
+      window.addEventListener('resize', handleViewportChange);
     }
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('resize', handleViewportChange);
+    };
   }, [showColorPicker]);
 
   const PREDEFINED_COLORS = [
@@ -447,6 +538,37 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
   const [computedPages, setComputedPages] = useState<string[]>([]);
   const [totalWords, setTotalWords] = useState<number>(0);
 
+  const syncActiveFormats = useCallback(() => {
+    const editor = editorRef.current;
+    const sel = window.getSelection();
+    if (
+      !editor ||
+      !sel ||
+      sel.rangeCount === 0 ||
+      !editor.contains(sel.anchorNode)
+    ) {
+      return;
+    }
+    try {
+      const rawBlock = (document.queryCommandValue('formatBlock') || 'p')
+        .toLowerCase()
+        .replace(/[<>]/g, '');
+      setActiveFormats({
+        bold: document.queryCommandState('bold'),
+        italic: document.queryCommandState('italic'),
+        underline: document.queryCommandState('underline'),
+        strikeThrough: document.queryCommandState('strikeThrough'),
+        justifyLeft: document.queryCommandState('justifyLeft'),
+        justifyCenter: document.queryCommandState('justifyCenter'),
+        justifyRight: document.queryCommandState('justifyRight'),
+        justifyFull: document.queryCommandState('justifyFull'),
+        unorderedList: document.queryCommandState('insertUnorderedList'),
+        orderedList: document.queryCommandState('insertOrderedList'),
+        block: rawBlock || 'p',
+      });
+    } catch {}
+  }, []);
+
   const executeCommand = (
     command: string,
     value: string | undefined = undefined,
@@ -455,9 +577,11 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
     editorRef.current.focus();
     document.execCommand(command, false, value);
     handleContentChange();
+    syncActiveFormats();
   };
 
   const updateSelectionToolbar = useCallback(() => {
+    syncActiveFormats();
     if (isResizingImageRef.current) return;
     const editor = editorRef.current;
     const selection = window.getSelection();
@@ -505,11 +629,16 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
       Math.max(halfWidth + 12, selectionCenter),
     );
 
+    const vvTop = window.visualViewport?.offsetTop ?? 0;
+    const vvHeight = window.visualViewport?.height ?? window.innerHeight;
+    const preferredTop = rect.top > vvTop + 64 ? rect.top - 52 : rect.bottom + 8;
+    const clampedTop = Math.min(vvTop + vvHeight - 56, Math.max(vvTop + 8, preferredTop));
+
     setSelectionToolbarPosition({
-      top: rect.top > 56 ? rect.top - 48 : rect.bottom + 8,
+      top: clampedTop,
       left,
     });
-  }, [activeTab, selectedImage]);
+  }, [activeTab, selectedImage, syncActiveFormats]);
 
   useEffect(() => {
     const refreshPosition = () => updateSelectionToolbar();
@@ -763,7 +892,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
       }
 
       if (targetEl) {
-        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetEl.scrollIntoView({ behavior: getScrollBehavior(), block: 'center' });
         targetEl.classList.remove('dialogue-highlight-pulse');
         void targetEl.offsetWidth; // force animation reflow
         targetEl.classList.add('dialogue-highlight-pulse');
@@ -1238,7 +1367,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
 
         const mark = document.createElement('mark');
         mark.className =
-          'editor-search-match px-0.5 rounded-sm bg-blue-200 dark:bg-blue-500/30 text-inherit transition-all duration-150';
+          'editor-search-match px-0.5 rounded-sm bg-blue-200 dark:bg-blue-500/30 text-inherit transition-colors duration-200';
         mark.setAttribute('data-search-term', query);
         mark.textContent = text.substring(index, index + query.length);
         fragment.appendChild(mark);
@@ -1274,7 +1403,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
       );
 
       activeMark.scrollIntoView({
-        behavior: 'smooth',
+        behavior: getScrollBehavior(),
         block: 'center',
       });
     }
@@ -1356,6 +1485,12 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
     } else {
       setSelectedImageWidth(55);
       setSelectedImageWidthInput('55');
+      if (
+        isComposeChromeHidden &&
+        !window.getSelection()?.toString().trim()
+      ) {
+        revealComposeChrome();
+      }
     }
     setSelectedImage(target instanceof HTMLImageElement ? target : null);
   };
@@ -1431,7 +1566,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
     updateSelectionToolbar();
   };
 
-  // Keyboard shortcut listener (RF-12, RF-13)
+  // Keyboard shortcut listener (RF-12, RF-13) + Escape handling for editor overlays
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
@@ -1446,11 +1581,43 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
             input.select();
           }
         }, 100);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (showPersonalDictModal) {
+          setShowPersonalDictModal(false);
+        } else if (activePopoverIssue) {
+          setActivePopoverIssue(null);
+        } else if (showColorPicker) {
+          setShowColorPicker(false);
+        } else if (showReviewPanel) {
+          setShowReviewPanel(false);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [
+    showPersonalDictModal,
+    activePopoverIssue,
+    showColorPicker,
+    showReviewPanel,
+  ]);
+
+  useEffect(() => {
+    const shouldLock =
+      showPersonalDictModal ||
+      (showReviewPanel &&
+        typeof window !== 'undefined' &&
+        window.innerWidth < 1024);
+    if (!shouldLock) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [showPersonalDictModal, showReviewPanel]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -1595,7 +1762,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
 
     // 5. Trigger content update and user toast
     handleContentChange();
-    showToast(t('applySuggestion') + `: ${issue.word} ➔ ${suggestion}`);
+    showToast(t('applySuggestion') + `: ${issue.word} -> ${suggestion}`);
   };
 
   const getCaretCharacterOffsetWithin = (element: HTMLElement): number => {
@@ -1661,6 +1828,16 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
         handleContentChange();
       }, 10);
       return;
+    }
+
+    if (
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace') &&
+      Date.now() > typingRevealLockUntilRef.current
+    ) {
+      setIsComposeChromeHidden((prev) => (prev ? prev : true));
     }
 
     if (!autoCorrectEnabled) return;
@@ -1956,7 +2133,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
         matchIndex + issue.word.length,
       );
       highlightSpan.className =
-        'review-highlight-temp bg-red-500/30 text-red-700 dark:text-red-300 rounded-sm ring-2 ring-red-500 ring-offset-1 transition-all duration-300 px-0.5';
+        'review-highlight-temp bg-red-500/30 text-red-700 dark:text-red-300 rounded-sm ring-2 ring-red-500 ring-offset-1 transition-colors duration-300 px-0.5';
 
       const beforeText = document.createTextNode(text.slice(0, matchIndex));
       const afterText = document.createTextNode(
@@ -1969,17 +2146,19 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
       pNode.insertBefore(afterText, targetNode);
       pNode.removeChild(targetNode);
 
-      highlightSpan.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      highlightSpan.scrollIntoView({ behavior: getScrollBehavior(), block: 'center' });
 
       highlightTimerRef.current = setTimeout(() => {
         clearActiveHighlight();
       }, 2500);
 
-      // Position popover near the highlightSpan
+      // Position popover near the highlightSpan clamped inside visualViewport
       const rect = highlightSpan.getBoundingClientRect();
+      const vvHeight = window.visualViewport?.height ?? window.innerHeight;
+      const vvTop = window.visualViewport?.offsetTop ?? 0;
       setPopoverPosition({
-        top: Math.max(80, rect.top - 120),
-        left: Math.min(window.innerWidth - 300, Math.max(20, rect.left)),
+        top: Math.min(vvTop + vvHeight - 240, Math.max(vvTop + 72, rect.top - 120)),
+        left: Math.min(window.innerWidth - 300, Math.max(12, rect.left)),
       });
       setActivePopoverIssue(issue);
       return;
@@ -2002,23 +2181,137 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
     (i) => i.category === 'punctuation',
   ).length;
 
+  const showFullToolbar =
+    !isToolbarCollapsed &&
+    (!isComposeChromeHidden || showColorPicker || searchOpen || showReviewPanel);
+
   return (
     <div className={cn('space-y-4 w-full relative', className)}>
       {/* Toast Alert */}
-      {toastMessage && (
-        <div className="fixed top-6 right-6 z-50 bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A] px-4 py-3 rounded-2xl shadow-2xl text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-4">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
-          <span>{toastMessage}</span>
-        </div>
-      )}{' '}
-      {/* Top Toolbar Header */}
-      <div className="bg-[#F5F5F0] dark:bg-[#0A0A0A] p-2.5 lg:p-3 rounded-2xl border border-[#1A1A1A]/10 dark:border-white/10 space-y-3 max-w-full relative z-30">
-        {!isToolbarCollapsed && (
-          <>
-            {/* RF-20: Unified Responsive Zero-Scroll Toolbar */}
-            <div className="flex flex-wrap items-center gap-2 border-b border-[#1A1A1A]/10 dark:border-white/10 pb-3 w-full">
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, y: -10, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.98 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed top-[max(1rem,env(safe-area-inset-top))] right-4 sm:right-6 z-50 bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A] px-4 py-3 rounded-2xl shadow-2xl text-xs font-bold flex items-center gap-2"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" strokeWidth={1.75} />
+            <span>{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* Top Toolbar Header — Fixed height zero-shift morphing X-compose chrome */}
+      <div className="bg-[#F5F5F0] dark:bg-[#0A0A0A] px-2 lg:px-2.5 rounded-2xl border border-[#1A1A1A]/10 dark:border-white/10 max-w-full relative z-30 h-[62px] overflow-hidden">
+        {/* Minimal collapsed/writing strip (appears smoothly while writing or scrolling down without shifting text) */}
+        <motion.div
+          initial={false}
+          animate={
+            !showFullToolbar
+              ? { opacity: 1, y: 0, scale: 1 }
+              : { opacity: 0, y: 10, scale: 0.98 }
+          }
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          style={{ pointerEvents: !showFullToolbar ? 'auto' : 'none' }}
+          aria-hidden={showFullToolbar}
+          className="absolute inset-0 px-2.5 flex items-center justify-between gap-2"
+        >
+          <button
+            type="button"
+            onClick={revealComposeChrome}
+            className="min-h-[44px] px-3 rounded-xl flex items-center gap-2 text-xs font-bold hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
+            aria-label={t('expandTools')}
+            title={t('expandTools')}
+          >
+            <Type className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+            <span className="truncate">{t('expandTools')}</span>
+            {(activeFormats.bold || activeFormats.italic || activeFormats.block !== 'p') && (
+              <span className="px-1.5 py-0.5 rounded-md bg-[#1A1A1A]/10 dark:bg-white/10 font-mono text-[10px] uppercase">
+                {[
+                  activeFormats.block !== 'p' ? activeFormats.block : '',
+                  activeFormats.bold ? 'B' : '',
+                  activeFormats.italic ? 'I' : '',
+                ]
+                  .filter(Boolean)
+                  .join('·')}
+              </span>
+            )}
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                revealComposeChrome();
+                setSearchOpen(true);
+                setTimeout(() => {
+                  const input = document.getElementById(
+                    'editor-search-input',
+                  ) as HTMLInputElement;
+                  if (input) {
+                    input.focus();
+                    input.select();
+                  }
+                }, 100);
+              }}
+              aria-label={
+                language === 'pt'
+                  ? 'Buscar (Ctrl + F)'
+                  : language === 'es'
+                    ? 'Buscar (Ctrl + F)'
+                    : language === 'zh'
+                      ? '搜索 (Ctrl + F)'
+                      : 'Search (Ctrl + F)'
+              }
+              className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-xl bg-white dark:bg-[#1A1A1A] border border-[#1A1A1A]/10 dark:border-white/10 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
+            >
+              <Search className="w-4 h-4 text-blue-500 dark:text-blue-400" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowReviewPanel(!showReviewPanel)}
+              aria-label={t('reviewButton')}
+              aria-pressed={showReviewPanel}
+              className={cn(
+                'min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[36px] px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                issues.length > 0
+                  ? 'bg-blue-500/10 text-blue-800 dark:text-blue-300 border border-blue-500/30'
+                  : 'bg-white dark:bg-[#1A1A1A] border border-[#1A1A1A]/10 dark:border-white/10',
+              )}
+            >
+              <CheckCheck className="w-4 h-4 text-red-500 dark:text-red-400 shrink-0" strokeWidth={1.75} />
+              {issues.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-black">
+                  {issues.length}
+                </span>
+              )}
+            </button>
+          </div>
+        </motion.div>
+
+        {/* Full grouped formatting toolbar (slides/morphs inside the fixed-height slot) */}
+        <motion.div
+          initial={false}
+          animate={
+            showFullToolbar
+              ? { opacity: 1, y: 0, scale: 1 }
+              : { opacity: 0, y: -10, scale: 0.98 }
+          }
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          style={{ pointerEvents: showFullToolbar ? 'auto' : 'none' }}
+          aria-hidden={!showFullToolbar}
+          className="h-full w-full flex items-center"
+        >
+          <div
+            role="toolbar"
+            aria-label="Formatação do texto"
+            className="flex flex-nowrap overflow-x-auto custom-scrollbar items-center gap-2 w-full py-1"
+          >
               {/* Undo & Redo (RF-23) */}
-              <div className="flex items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
+              <div className="flex shrink-0 items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
                 <button
                   type="button"
                   onMouseDown={(e) => {
@@ -2026,10 +2319,11 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     clearActiveHighlight();
                     executeCommand('undo');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg text-xs"
+                  className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                   title={t('undo')}
+                  aria-label={t('undo')}
                 >
-                  <RotateCcw className="w-4 h-4" />
+                  <RotateCcw className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2038,16 +2332,17 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     clearActiveHighlight();
                     executeCommand('redo');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg text-xs"
+                  className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                   title={t('redo')}
+                  aria-label={t('redo')}
                 >
-                  <RotateCw className="w-4 h-4" />
+                  <RotateCw className="w-4 h-4" strokeWidth={1.75} />
                 </button>
               </div>
               <div className="hidden sm:block h-5 w-px bg-[#1A1A1A]/10 dark:bg-white/10 mx-0.5" />
 
               {/* Imagem */}
-              <div className="flex items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
+              <div className="flex shrink-0 items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
                 <button
                   type="button"
                   onMouseDown={(e) => {
@@ -2056,13 +2351,14 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     fileInputRef.current?.click();
                   }}
                   disabled={isInsertingImage}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg disabled:opacity-40"
+                  className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg disabled:opacity-40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                   title={t('insertImage')}
+                  aria-label={t('insertImage')}
                 >
                   {isInsertingImage ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                   ) : (
-                    <ImagePlus className="w-4 h-4" />
+                    <ImagePlus className="w-4 h-4" strokeWidth={1.75} />
                   )}
                 </button>
                 <button
@@ -2073,11 +2369,11 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     galleryInputRef.current?.click();
                   }}
                   disabled={isInsertingImage}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg disabled:opacity-40"
+                  className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg disabled:opacity-40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                   title={t('insertImageGallery')}
                   aria-label={t('insertImageGallery')}
                 >
-                  <Images className="w-4 h-4" />
+                  <Images className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <input
                   ref={fileInputRef}
@@ -2108,17 +2404,24 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
               <div className="hidden sm:block h-5 w-px bg-[#1A1A1A]/10 dark:bg-white/10 mx-0.5" />
 
               {/* Format selector */}
-              <div className="flex items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
+              <div className="flex shrink-0 items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
                 <button
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
                     handleFormatBlock('h1');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg text-xs font-bold flex items-center gap-1"
+                  aria-pressed={activeFormats.block === 'h1'}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] rounded-lg text-xs font-bold flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.block === 'h1'
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('formatTitle')}
+                  aria-label={t('formatTitle')}
                 >
-                  <Heading1 className="w-4 h-4" />
+                  <Heading1 className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2126,10 +2429,17 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     handleFormatBlock('h2');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg text-xs font-bold flex items-center gap-1"
+                  aria-pressed={activeFormats.block === 'h2'}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] rounded-lg text-xs font-bold flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.block === 'h2'
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('formatSubtitle')}
+                  aria-label={t('formatSubtitle')}
                 >
-                  <Heading2 className="w-4 h-4" />
+                  <Heading2 className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2137,27 +2447,43 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     handleFormatBlock('p');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg text-xs font-bold flex items-center gap-1"
+                  aria-pressed={
+                    activeFormats.block === 'p' || activeFormats.block === 'div'
+                  }
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] rounded-lg text-xs font-bold flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.block === 'p' || activeFormats.block === 'div'
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('formatParagraph')}
+                  aria-label={t('formatParagraph')}
                 >
-                  <Pilcrow className="w-4 h-4" />
+                  <Pilcrow className="w-4 h-4" strokeWidth={1.75} />
                 </button>
               </div>
 
               <div className="hidden sm:block h-5 w-px bg-[#1A1A1A]/10 dark:bg-white/10 mx-0.5" />
 
               {/* Inline Styles & Color Picker */}
-              <div className="flex flex-wrap items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
+              <div className="flex shrink-0 items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
                 <button
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
                     executeCommand('bold');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.bold}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.bold
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('bold')}
+                  aria-label={t('bold')}
                 >
-                  <Bold className="w-4 h-4" />
+                  <Bold className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2165,10 +2491,17 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     executeCommand('italic');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.italic}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.italic
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('italic')}
+                  aria-label={t('italic')}
                 >
-                  <Italic className="w-4 h-4" />
+                  <Italic className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2176,10 +2509,17 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     executeCommand('underline');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.underline}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.underline
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('underline')}
+                  aria-label={t('underline')}
                 >
-                  <Underline className="w-4 h-4" />
+                  <Underline className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2187,134 +2527,169 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     executeCommand('strikeThrough');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.strikeThrough}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.strikeThrough
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('strikethrough')}
+                  aria-label={t('strikethrough')}
                 >
-                  <Strikethrough className="w-4 h-4" />
+                  <Strikethrough className="w-4 h-4" strokeWidth={1.75} />
                 </button>
 
-                {/* Text Color Picker (RF-19) */}
+                {/* Text Color Picker (RF-19) - portaled to body so mobile scroll doesn't clip */}
                 <div className="relative" ref={colorPickerRef}>
                   <button
                     type="button"
                     onMouseDown={(e) => {
                       e.preventDefault();
-                      setShowColorPicker(!showColorPicker);
+                      toggleColorPicker();
                     }}
-                    className="px-2.5 py-1.5 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg flex items-center gap-1.5 transition-colors border border-transparent hover:border-[#1A1A1A]/10 dark:hover:border-white/10"
+                    aria-expanded={showColorPicker}
+                    aria-label={t('textColor')}
+                    className={cn(
+                      'min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[34px] px-2.5 py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition-colors border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                      showColorPicker
+                        ? 'bg-[#1A1A1A]/10 dark:bg-white/10 border-[#1A1A1A]/20 dark:border-white/20'
+                        : 'border-transparent hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 hover:border-[#1A1A1A]/10 dark:hover:border-white/10',
+                    )}
                     title={t('textColor')}
                   >
-                    <Palette className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <Palette className="w-4 h-4 text-indigo-600 dark:text-indigo-400" strokeWidth={1.75} />
                     <span className="text-[11px] font-bold uppercase tracking-wider hidden sm:inline">
                       {t('textColor')}
                     </span>
-                    <ChevronDown className="w-3 h-3 opacity-50" />
+                    <ChevronDown className="w-3 h-3 opacity-50" strokeWidth={1.75} />
                   </button>
 
-                  {showColorPicker && (
-                    <div className="absolute top-full left-0 mt-2 p-3 bg-white dark:bg-[#1C1C1E] rounded-2xl shadow-2xl border border-[#1A1A1A]/15 dark:border-white/15 z-[100] w-64 max-w-[90vw] flex flex-col gap-2.5">
-                      {/* Theme Colors */}
-                      <div>
-                        <div className="text-[10px] font-black uppercase tracking-wider opacity-60 px-1 mb-1.5">
-                          {t('themeColors')}
-                        </div>
-                        <div className="grid grid-cols-10 gap-1">
-                          {PREDEFINED_COLORS.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                handleApplyColor(c);
-                                setShowColorPicker(false);
-                              }}
-                              className="w-[18px] h-[18px] rounded-[3px] border border-black/10 dark:border-white/10 hover:scale-125 transition-transform shadow-xs cursor-pointer"
-                              style={{ backgroundColor: c }}
-                              title={c}
-                            />
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Recent Colors */}
-                      {recentColors.length > 0 && (
-                        <>
-                          <div className="h-px bg-[#1A1A1A]/10 dark:bg-white/10" />
-                          <div>
-                            <div className="text-[10px] font-black uppercase tracking-wider opacity-60 px-1 mb-1.5">
-                              {t('recentColors')}
-                            </div>
-                            <div className="flex flex-wrap gap-1 px-1">
-                              {recentColors.map((rc, idx) => (
-                                <button
-                                  key={`${rc}-${idx}`}
-                                  type="button"
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    handleApplyColor(rc);
-                                    setShowColorPicker(false);
-                                  }}
-                                  className="w-[18px] h-[18px] rounded-[3px] border border-black/15 dark:border-white/15 hover:scale-125 transition-transform shadow-xs cursor-pointer"
-                                  style={{ backgroundColor: rc }}
-                                  title={rc}
-                                />
-                              ))}
-                            </div>
+                  {showColorPicker &&
+                    colorPickerPosition &&
+                    createPortal(
+                      <div
+                        ref={colorPickerPopoverRef}
+                        role="dialog"
+                        aria-label={t('textColor')}
+                        style={{
+                          top: colorPickerPosition.top,
+                          left: colorPickerPosition.left,
+                        }}
+                        className="fixed p-3 bg-white dark:bg-[#1C1C1E] rounded-2xl shadow-2xl border border-[#1A1A1A]/15 dark:border-white/15 z-[100] w-64 max-w-[calc(100vw-24px)] flex flex-col gap-2.5"
+                      >
+                        {/* Theme Colors */}
+                        <div>
+                          <div className="text-[10px] font-black uppercase tracking-wider opacity-60 px-1 mb-1.5">
+                            {t('themeColors')}
                           </div>
-                        </>
-                      )}
+                          <div className="grid grid-cols-10 gap-1">
+                            {PREDEFINED_COLORS.map((c) => (
+                              <button
+                                key={c}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleApplyColor(c);
+                                  setShowColorPicker(false);
+                                }}
+                                className="w-[18px] h-[18px] rounded-[3px] border border-black/10 dark:border-white/10 hover:scale-125 transition-transform shadow-xs cursor-pointer"
+                                style={{ backgroundColor: c }}
+                                title={c}
+                                aria-label={c}
+                              />
+                            ))}
+                          </div>
+                        </div>
 
-                      <div className="h-px bg-[#1A1A1A]/10 dark:bg-white/10" />
+                        {/* Recent Colors */}
+                        {recentColors.length > 0 && (
+                          <>
+                            <div className="h-px bg-[#1A1A1A]/10 dark:bg-white/10" />
+                            <div>
+                              <div className="text-[10px] font-black uppercase tracking-wider opacity-60 px-1 mb-1.5">
+                                {t('recentColors')}
+                              </div>
+                              <div className="flex flex-wrap gap-1 px-1">
+                                {recentColors.map((rc, idx) => (
+                                  <button
+                                    key={`${rc}-${idx}`}
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      handleApplyColor(rc);
+                                      setShowColorPicker(false);
+                                    }}
+                                    className="w-[18px] h-[18px] rounded-[3px] border border-black/15 dark:border-white/15 hover:scale-125 transition-transform shadow-xs cursor-pointer"
+                                    style={{ backgroundColor: rc }}
+                                    title={rc}
+                                    aria-label={rc}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          </>
+                        )}
 
-                      {/* Custom Color & Reset */}
-                      <div className="flex flex-col gap-1">
-                        <label className="flex items-center justify-between px-2 py-1.5 cursor-pointer hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-xl transition-colors border border-[#1A1A1A]/10 dark:border-white/10">
-                          <span className="text-xs font-bold">
-                            {t('customColor')}
-                          </span>
-                          <input
-                            type="color"
-                            onInput={(e) => {
-                              handleApplyColor(
-                                (e.target as HTMLInputElement).value,
-                              );
+                        <div className="h-px bg-[#1A1A1A]/10 dark:bg-white/10" />
+
+                        {/* Custom Color & Reset */}
+                        <div className="flex flex-col gap-1">
+                          <label className="flex items-center justify-between px-2 py-2 cursor-pointer hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-xl transition-colors border border-[#1A1A1A]/10 dark:border-white/10">
+                            <span className="text-xs font-bold">
+                              {t('customColor')}
+                            </span>
+                            <input
+                              type="color"
+                              onInput={(e) => {
+                                handleApplyColor(
+                                  (e.target as HTMLInputElement).value,
+                                );
+                              }}
+                              className="w-6 h-6 p-0 border-0 rounded cursor-pointer bg-transparent"
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleApplyColor('#000000');
+                              setShowColorPicker(false);
                             }}
-                            className="w-6 h-6 p-0 border-0 rounded cursor-pointer bg-transparent"
-                          />
-                        </label>
-
-                        <button
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            handleApplyColor('#000000');
-                            setShowColorPicker(false);
-                          }}
-                          className="flex items-center justify-between px-2 py-1.5 text-xs font-bold opacity-80 hover:opacity-100 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-xl transition-colors"
-                        >
-                          <span>{t('defaultColor')}</span>
-                          <div className="w-3 h-3 rounded-full bg-black dark:bg-white border border-black/20" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                            className="flex items-center justify-between px-2 py-2 text-xs font-bold opacity-80 hover:opacity-100 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-xl transition-colors"
+                          >
+                            <span>{t('defaultColor')}</span>
+                            <div className="w-3 h-3 rounded-full bg-black dark:bg-white border border-black/20" />
+                          </button>
+                        </div>
+                      </div>,
+                      document.body,
+                    )}
                 </div>
               </div>
 
               <div className="hidden sm:block h-5 w-px bg-[#1A1A1A]/10 dark:bg-white/10 mx-0.5" />
 
               {/* Alignments */}
-              <div className="flex items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
+              <div className="flex shrink-0 items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
                 <button
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
                     executeCommand('justifyLeft');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.justifyLeft}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.justifyLeft
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('alignLeft')}
+                  aria-label={t('alignLeft')}
                 >
-                  <AlignLeft className="w-4 h-4" />
+                  <AlignLeft className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2322,10 +2697,17 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     executeCommand('justifyCenter');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.justifyCenter}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.justifyCenter
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('alignCenter')}
+                  aria-label={t('alignCenter')}
                 >
-                  <AlignCenter className="w-4 h-4" />
+                  <AlignCenter className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2333,10 +2715,17 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     executeCommand('justifyRight');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.justifyRight}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.justifyRight
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('alignRight')}
+                  aria-label={t('alignRight')}
                 >
-                  <AlignRight className="w-4 h-4" />
+                  <AlignRight className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2344,27 +2733,41 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     executeCommand('justifyFull');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.justifyFull}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.justifyFull
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('alignJustify')}
+                  aria-label={t('alignJustify')}
                 >
-                  <AlignJustify className="w-4 h-4" />
+                  <AlignJustify className="w-4 h-4" strokeWidth={1.75} />
                 </button>
               </div>
 
               <div className="hidden sm:block h-5 w-px bg-[#1A1A1A]/10 dark:bg-white/10 mx-0.5" />
 
               {/* Lists & Quotes */}
-              <div className="flex items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
+              <div className="flex shrink-0 items-center bg-white dark:bg-[#1A1A1A] rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 p-0.5">
                 <button
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
                     executeCommand('insertUnorderedList');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.unorderedList}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.unorderedList
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('bulletList')}
+                  aria-label={t('bulletList')}
                 >
-                  <List className="w-4 h-4" />
+                  <List className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2372,10 +2775,17 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     executeCommand('insertOrderedList');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.orderedList}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.orderedList
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('numberList')}
+                  aria-label={t('numberList')}
                 >
-                  <ListOrdered className="w-4 h-4" />
+                  <ListOrdered className="w-4 h-4" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -2383,17 +2793,24 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     e.preventDefault();
                     handleFormatBlock('blockquote');
                   }}
-                  className="p-2 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-lg"
+                  aria-pressed={activeFormats.block === 'blockquote'}
+                  className={cn(
+                    'min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                    activeFormats.block === 'blockquote'
+                      ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                      : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5',
+                  )}
                   title={t('quote')}
+                  aria-label={t('quote')}
                 >
-                  <Quote className="w-4 h-4" />
+                  <Quote className="w-4 h-4" strokeWidth={1.75} />
                 </button>
               </div>
 
               <div className="hidden sm:block h-5 w-px bg-[#1A1A1A]/10 dark:bg-white/10 mx-0.5" />
 
               {/* Action Tools */}
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -2412,8 +2829,18 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                       }, 100);
                     }
                   }}
+                  aria-pressed={searchOpen}
+                  aria-label={
+                    language === 'pt'
+                      ? 'Buscar (Ctrl + F)'
+                      : language === 'es'
+                        ? 'Buscar (Ctrl + F)'
+                        : language === 'zh'
+                          ? '搜索 (Ctrl + F)'
+                          : 'Search (Ctrl + F)'
+                  }
                   className={cn(
-                    'flex items-center gap-1.5 px-3 py-2 border rounded-xl text-xs font-bold hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 transition-colors',
+                    'flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[36px] px-3 py-2 border rounded-xl text-xs font-bold hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
                     searchOpen
                       ? 'bg-blue-500/15 text-blue-800 dark:text-blue-300 border-blue-500/40'
                       : 'bg-white dark:bg-[#1A1A1A] border-[#1A1A1A]/10 dark:border-white/10',
@@ -2428,7 +2855,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                           : 'Search (Ctrl + F)'
                   }
                 >
-                  <Search className="w-4 h-4 text-blue-500 dark:text-blue-400" />
+                  <Search className="w-4 h-4 text-blue-500 dark:text-blue-400" strokeWidth={1.75} />
                   <span className="hidden md:inline">
                     {language === 'pt'
                       ? 'Buscar'
@@ -2443,10 +2870,11 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 <button
                   type="button"
                   onClick={insertPageBreak}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-[#1A1A1A] border border-[#1A1A1A]/10 dark:border-white/10 rounded-xl text-xs font-bold hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 transition-colors"
+                  aria-label={t('insertPageBreak')}
+                  className="flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[36px] px-3 py-2 bg-white dark:bg-[#1A1A1A] border border-[#1A1A1A]/10 dark:border-white/10 rounded-xl text-xs font-bold hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                   title={t('insertPageBreak')}
                 >
-                  <Split className="w-4 h-4 text-blue-500 dark:text-blue-400" />
+                  <Split className="w-4 h-4 text-blue-500 dark:text-blue-400" strokeWidth={1.75} />
                   <span className="hidden md:inline">
                     {t('insertPageBreak')}
                   </span>
@@ -2456,8 +2884,10 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 <button
                   type="button"
                   onClick={() => setShowReviewPanel(!showReviewPanel)}
+                  aria-pressed={showReviewPanel}
+                  aria-label={t('reviewButton')}
                   className={cn(
-                    'flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all relative',
+                    'flex items-center justify-center gap-2 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[36px] px-3 py-2 rounded-xl text-xs font-bold transition-colors relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
                     showReviewPanel
                       ? 'bg-red-600 text-white shadow-md'
                       : issues.length > 0
@@ -2466,18 +2896,17 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                   )}
                   title={t('reviewButton')}
                 >
-                  <CheckCheck className="w-4 h-4 text-red-500 dark:text-red-400" />
+                  <CheckCheck className="w-4 h-4 text-red-500 dark:text-red-400" strokeWidth={1.75} />
                   <span className="hidden sm:inline">{t('reviewButton')}</span>
                   {issues.length > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-black animate-pulse">
+                    <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-black">
                       {issues.length}
                     </span>
                   )}
                 </button>
               </div>
             </div>
-          </>
-        )}
+        </motion.div>
       </div>
       {/* Editor / Preview Mode Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1A1A1A]/10 pb-2 text-xs dark:border-white/10">
@@ -2485,8 +2914,9 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
           <button
             type="button"
             onClick={() => setActiveTab('edit')}
+            aria-pressed={activeTab === 'edit'}
             className={cn(
-              'px-4 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider transition-colors',
+              'min-h-[44px] sm:min-h-[36px] px-4 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
               activeTab === 'edit'
                 ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A]'
                 : 'opacity-60 hover:opacity-100',
@@ -2500,21 +2930,22 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
               setActiveTab('preview');
               setPreviewPageIdx(0);
             }}
+            aria-pressed={activeTab === 'preview'}
             className={cn(
-              'px-4 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5',
+              'min-h-[44px] sm:min-h-[36px] px-4 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
               activeTab === 'preview'
                 ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A]'
                 : 'opacity-60 hover:opacity-100',
             )}
           >
-            <BookOpen className="w-3.5 h-3.5" /> {t('previewPages')}
+            <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} /> {t('previewPages')}
           </button>
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
           {activeTab === 'edit' && (
             <>
-              <label className="flex items-center gap-1.5 whitespace-nowrap font-bold select-none">
+              <label className="flex items-center gap-1.5 min-h-[36px] whitespace-nowrap font-bold select-none">
                 <input
                   type="checkbox"
                   checked={autoPagination}
@@ -2531,7 +2962,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                   <select
                     value={wordsPerPage}
                     onChange={(e) => setWordsPerPage(Number(e.target.value))}
-                    className="rounded-lg border border-[#1A1A1A]/20 bg-white px-2 py-1 text-xs font-mono font-bold dark:border-white/20 dark:bg-[#1A1A1A]"
+                    className="min-h-[36px] rounded-lg border border-[#1A1A1A]/20 bg-white px-2 py-1 text-xs font-mono font-bold dark:border-white/20 dark:bg-[#1A1A1A]"
                   >
                     <option value={200}>200</option>
                     <option value={300}>300</option>
@@ -2553,20 +2984,29 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
               </div>
               <button
                 type="button"
-                onClick={() => setIsToolbarCollapsed(!isToolbarCollapsed)}
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#1A1A1A]/10 bg-[#1A1A1A]/5 text-[#1A1A1A] transition-all hover:bg-[#1A1A1A]/10 dark:border-white/10 dark:bg-white/5 dark:text-[#F8FAFC] dark:hover:bg-white/10"
+                onClick={() => {
+                  const nextCollapsed = !showFullToolbar;
+                  setIsToolbarCollapsed(nextCollapsed);
+                  setIsComposeChromeHidden(nextCollapsed);
+                  if (!nextCollapsed) {
+                    typingRevealLockUntilRef.current = Date.now() + 1200;
+                  }
+                }}
+                className="flex min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-[#1A1A1A]/10 bg-[#1A1A1A]/5 text-[#1A1A1A] transition-colors hover:bg-[#1A1A1A]/10 dark:border-white/10 dark:bg-white/5 dark:text-[#F8FAFC] dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                 title={
-                  isToolbarCollapsed ? t('expandTools') : t('collapseTools')
+                  !showFullToolbar ? t('expandTools') : t('collapseTools')
                 }
                 aria-label={
-                  isToolbarCollapsed ? t('expandTools') : t('collapseTools')
+                  !showFullToolbar ? t('expandTools') : t('collapseTools')
                 }
+                aria-expanded={showFullToolbar}
               >
-                {isToolbarCollapsed ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 rotate-180" />
-                )}
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform duration-200 ${
+                    !showFullToolbar ? '' : 'rotate-180'
+                  }`}
+                  strokeWidth={1.75}
+                />
               </button>
             </>
           )}
@@ -2610,7 +3050,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
         {searchOpen && (
           <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5 p-1.5 bg-white/95 dark:bg-[#121212]/95 backdrop-blur-md rounded-xl border border-[#1A1A1A]/15 dark:border-white/15 shadow-xl animate-in slide-in-from-top-4 duration-200">
             <div className="flex items-center gap-1 px-1">
-              <Search className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <Search className="w-3.5 h-3.5 text-blue-400 shrink-0" strokeWidth={1.75} />
               <input
                 id="editor-search-input"
                 type="text"
@@ -2655,31 +3095,38 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 type="button"
                 onClick={handleSearchPrev}
                 disabled={searchMatches.length === 0}
-                className="p-1 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-md disabled:opacity-40"
+                className="min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-md disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                 title={
                   language === 'pt'
                     ? 'Anterior (Shift+Enter)'
                     : 'Previous (Shift+Enter)'
                 }
+                aria-label={
+                  language === 'pt'
+                    ? 'Anterior (Shift+Enter)'
+                    : 'Previous (Shift+Enter)'
+                }
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
               <button
                 type="button"
                 onClick={handleSearchNext}
                 disabled={searchMatches.length === 0}
-                className="p-1 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-md disabled:opacity-40"
+                className="min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 rounded-md disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                 title={language === 'pt' ? 'Próxima (Enter)' : 'Next (Enter)'}
+                aria-label={language === 'pt' ? 'Próxima (Enter)' : 'Next (Enter)'}
               >
-                <ChevronRight className="w-3.5 h-3.5" />
+                <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
               <button
                 type="button"
                 onClick={handleCloseSearch}
-                className="p-1 hover:bg-red-500/10 text-red-500 rounded-md"
+                className="min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center hover:bg-red-500/10 text-red-500 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
                 title={t('cancel')}
+                aria-label={t('cancel')}
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
             </div>
           </div>
@@ -2692,6 +3139,20 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 ref={editorRef}
                 contentEditable
                 onInput={handleContentChange}
+                onScroll={(e) => {
+                  const currentTop = e.currentTarget.scrollTop;
+                  const delta = currentTop - lastCanvasScrollTopRef.current;
+                  if (
+                    delta > 8 &&
+                    currentTop > 20 &&
+                    Date.now() > typingRevealLockUntilRef.current
+                  ) {
+                    setIsComposeChromeHidden((prev) => (prev ? prev : true));
+                  } else if (delta < -8 || currentTop <= 8) {
+                    setIsComposeChromeHidden((prev) => (prev ? false : prev));
+                  }
+                  lastCanvasScrollTopRef.current = currentTop;
+                }}
                 onPaste={handleEditorPaste}
                 onDrop={handleEditorDrop}
                 onDragOver={handleEditorDragOver}
@@ -2716,17 +3177,13 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 onFocus={handleEditorFocus}
                 onClick={handleEditorClick}
                 className={cn(
-                  'w-full overflow-y-auto p-4 sm:p-8 bg-white dark:bg-[#1A1A1A] border border-[#1A1A1A]/15 dark:border-white/15 rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#1A1A1A] dark:focus:ring-white font-serif text-base sm:text-lg leading-relaxed text-[#1A1A1A] dark:text-[#F5F5F0] shadow-inner prose dark:prose-invert max-w-none transition-all duration-300',
+                  'w-full overflow-y-auto px-5 py-6 sm:p-8 bg-white dark:bg-[#1A1A1A] border border-[#1A1A1A]/15 dark:border-white/15 rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#1A1A1A] dark:focus:ring-white font-serif text-base sm:text-lg leading-relaxed text-[#1A1A1A] dark:text-[#F5F5F0] shadow-inner prose dark:prose-invert max-w-none transition-colors duration-200 min-h-[420px] max-h-[1080px]',
                   '[&>*]:mx-auto [&>*]:max-w-[65ch] [&_img]:mx-auto [&_img]:rounded-lg [&_img]:max-w-full [&_img]:h-auto',
                   '[&_img.story-image-selected]:outline [&_img.story-image-selected]:outline-2 [&_img.story-image-selected]:outline-offset-2 [&_img.story-image-selected]:outline-blue-500',
                   autoPagination && 'hide-auto-breaks',
-                  isToolbarCollapsed
-                    ? 'min-h-[550px] max-h-[1080px]'
-                    : 'min-h-[380px] max-h-[1080px]',
                 )}
                 style={{
-                  height: 'clamp(380px, calc(100dvh - 280px), 1080px)',
-                  minHeight: isToolbarCollapsed ? '550px' : '380px',
+                  height: 'clamp(420px, calc(100dvh - 280px), 1080px)',
                 }}
               />
               {totalWords === 0 &&
@@ -2763,29 +3220,29 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         <button
                           type="button"
                           onClick={() => setSelectedImagePosition('left')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          className="flex min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                           title={t('alignLeft')}
                           aria-label={t('alignLeft')}
                         >
-                          <AlignLeft className="h-4 w-4" />
+                          <AlignLeft className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <button
                           type="button"
                           onClick={() => setSelectedImagePosition('center')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          className="flex min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                           title={t('alignCenter')}
                           aria-label={t('alignCenter')}
                         >
-                          <AlignCenter className="h-4 w-4" />
+                          <AlignCenter className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <button
                           type="button"
                           onClick={() => setSelectedImagePosition('right')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          className="flex min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                           title={t('alignRight')}
                           aria-label={t('alignRight')}
                         >
-                          <AlignRight className="h-4 w-4" />
+                          <AlignRight className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <div className="mx-1 h-5 w-px shrink-0 bg-[#1A1A1A]/10 dark:bg-white/15" />
                         {[
@@ -2799,7 +3256,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                             onClick={() =>
                               applySelectedImageWidth(preset.width)
                             }
-                            className="flex h-8 shrink-0 items-center justify-center rounded-lg px-2 text-[10px] font-bold tabular-nums hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                            className="flex min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:h-8 shrink-0 items-center justify-center rounded-lg px-2 text-[10px] font-bold tabular-nums hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]"
                             title={`${preset.label} (${preset.width}%)`}
                             aria-label={`${preset.label} (${preset.width}%)`}
                           >
@@ -2882,7 +3339,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') e.currentTarget.blur();
                           }}
-                          className="h-7 w-12 shrink-0 rounded-md border border-[#1A1A1A]/15 bg-transparent px-1 text-center text-[10px] font-mono tabular-nums outline-none focus:border-blue-500 dark:border-white/15"
+                          className="h-9 sm:h-7 w-12 shrink-0 rounded-md border border-[#1A1A1A]/15 bg-transparent px-1 text-center text-[10px] font-mono tabular-nums outline-none focus:border-blue-500 dark:border-white/15"
                           title={t('imageWidth')}
                           aria-label={t('imageWidth')}
                         />
@@ -2893,11 +3350,11 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         <button
                           type="button"
                           onClick={deleteSelectedImage}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                          className="flex min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg text-red-600 hover:bg-red-500/10 dark:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
                           title={deleteImageLabel}
                           aria-label={deleteImageLabel}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                       </>
                     ) : (
@@ -2905,59 +3362,112 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         <button
                           type="button"
                           onClick={() => executeCommand('bold')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          aria-pressed={activeFormats.bold}
+                          className={cn(
+                            'flex h-11 w-11 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                            activeFormats.bold
+                              ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                              : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10',
+                          )}
                           title={t('bold')}
+                          aria-label={t('bold')}
                         >
-                          <Bold className="h-4 w-4" />
+                          <Bold className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <button
                           type="button"
                           onClick={() => executeCommand('italic')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          aria-pressed={activeFormats.italic}
+                          className={cn(
+                            'flex h-11 w-11 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                            activeFormats.italic
+                              ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                              : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10',
+                          )}
                           title={t('italic')}
+                          aria-label={t('italic')}
                         >
-                          <Italic className="h-4 w-4" />
+                          <Italic className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <button
                           type="button"
                           onClick={() => executeCommand('underline')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          aria-pressed={activeFormats.underline}
+                          className={cn(
+                            'flex h-11 w-11 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                            activeFormats.underline
+                              ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                              : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10',
+                          )}
                           title={t('underline')}
+                          aria-label={t('underline')}
                         >
-                          <Underline className="h-4 w-4" />
+                          <Underline className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <button
                           type="button"
                           onClick={() => executeCommand('strikeThrough')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          aria-pressed={activeFormats.strikeThrough}
+                          className={cn(
+                            'flex h-11 w-11 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                            activeFormats.strikeThrough
+                              ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                              : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10',
+                          )}
                           title={t('strikethrough')}
+                          aria-label={t('strikethrough')}
                         >
-                          <Strikethrough className="h-4 w-4" />
+                          <Strikethrough className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <div className="mx-1 h-5 w-px shrink-0 bg-[#1A1A1A]/10 dark:bg-white/15" />
                         <button
                           type="button"
                           onClick={() => handleFormatBlock('h1')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          aria-pressed={activeFormats.block === 'h1'}
+                          className={cn(
+                            'flex h-11 w-11 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                            activeFormats.block === 'h1'
+                              ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                              : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10',
+                          )}
                           title={t('formatTitle')}
+                          aria-label={t('formatTitle')}
                         >
-                          <Heading1 className="h-4 w-4" />
+                          <Heading1 className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleFormatBlock('h2')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          aria-pressed={activeFormats.block === 'h2'}
+                          className={cn(
+                            'flex h-11 w-11 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                            activeFormats.block === 'h2'
+                              ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                              : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10',
+                          )}
                           title={t('formatSubtitle')}
+                          aria-label={t('formatSubtitle')}
                         >
-                          <Heading2 className="h-4 w-4" />
+                          <Heading2 className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleFormatBlock('p')}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10"
+                          aria-pressed={
+                            activeFormats.block === 'p' ||
+                            activeFormats.block === 'div'
+                          }
+                          className={cn(
+                            'flex h-11 w-11 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
+                            activeFormats.block === 'p' ||
+                              activeFormats.block === 'div'
+                              ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A]'
+                              : 'hover:bg-[#1A1A1A]/5 dark:hover:bg-white/10',
+                          )}
                           title={t('formatParagraph')}
+                          aria-label={t('formatParagraph')}
                         >
-                          <Pilcrow className="h-4 w-4" />
+                          <Pilcrow className="h-4 w-4" strokeWidth={1.75} />
                         </button>
                         {recentColors.length > 0 && (
                           <>
@@ -2993,7 +3503,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
             /* Preview Mode Page View */
             <div
               className={cn(
-                'relative mx-auto min-h-[50vh] w-full max-w-[800px] overflow-hidden rounded-2xl p-6 shadow-lg transition-all sm:p-10',
+                'relative mx-auto min-h-[50vh] w-full max-w-[800px] overflow-hidden rounded-2xl p-6 shadow-lg transition-colors duration-200 sm:p-10',
                 readerMode === 'dark'
                   ? 'paper-card text-[#F5F5F0]'
                   : 'bg-[#FDFCF9] text-[#1A1A1A]',
@@ -3020,7 +3530,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         type="button"
                         onClick={() => setFontFamily('serif')}
                         className={cn(
-                          'px-2.5 py-1 text-[11px] font-serif font-bold rounded-md transition-all',
+                          'px-2.5 py-1 text-[11px] font-serif font-bold rounded-md transition-colors duration-200',
                           fontFamily === 'serif'
                             ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] shadow-sm'
                             : 'opacity-60 hover:opacity-100',
@@ -3032,7 +3542,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         type="button"
                         onClick={() => setFontFamily('sans')}
                         className={cn(
-                          'px-2.5 py-1 text-[11px] font-sans font-bold rounded-md transition-all',
+                          'px-2.5 py-1 text-[11px] font-sans font-bold rounded-md transition-colors duration-200',
                           fontFamily === 'sans'
                             ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] shadow-sm'
                             : 'opacity-60 hover:opacity-100',
@@ -3044,7 +3554,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         type="button"
                         onClick={() => setFontFamily('opendyslexic')}
                         className={cn(
-                          'px-2.5 py-1 text-[11px] font-bold rounded-md transition-all font-opendyslexic',
+                          'px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors duration-200 font-opendyslexic',
                           fontFamily === 'opendyslexic'
                             ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] shadow-sm'
                             : 'opacity-60 hover:opacity-100',
@@ -3065,7 +3575,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         type="button"
                         onClick={() => setLineSpacing('compact')}
                         className={cn(
-                          'px-2.5 py-1 text-[11px] font-bold rounded-md transition-all',
+                          'px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors duration-200',
                           lineSpacing === 'compact'
                             ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] shadow-sm'
                             : 'opacity-60 hover:opacity-100',
@@ -3077,7 +3587,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         type="button"
                         onClick={() => setLineSpacing('relaxed')}
                         className={cn(
-                          'px-2.5 py-1 text-[11px] font-bold rounded-md transition-all',
+                          'px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors duration-200',
                           lineSpacing === 'relaxed'
                             ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] shadow-sm'
                             : 'opacity-60 hover:opacity-100',
@@ -3089,7 +3599,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                         type="button"
                         onClick={() => setLineSpacing('loose')}
                         className={cn(
-                          'px-2.5 py-1 text-[11px] font-bold rounded-md transition-all',
+                          'px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors duration-200',
                           lineSpacing === 'loose'
                             ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] shadow-sm'
                             : 'opacity-60 hover:opacity-100',
@@ -3116,9 +3626,9 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                       }
                     >
                       {readerMode === 'dark' ? (
-                        <Sun className="w-3.5 h-3.5 text-blue-500" />
+                        <Sun className="w-3.5 h-3.5 text-blue-500" strokeWidth={1.75} />
                       ) : (
-                        <Moon className="w-3.5 h-3.5 text-indigo-500" />
+                        <Moon className="w-3.5 h-3.5 text-indigo-500" strokeWidth={1.75} />
                       )}
                     </button>
                   </div>
@@ -3148,13 +3658,18 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
               />
 
               {/* RF-09: Responsive Drawer: bottom-sliding on mobile/tablet, standard sidebar on desktop */}
-              <div className="fixed bottom-0 left-0 right-0 lg:bottom-auto lg:left-auto lg:top-20 lg:right-8 z-50 lg:z-40 w-full lg:w-[380px] max-h-[80vh] lg:max-h-[82vh] overflow-y-auto bg-white dark:bg-[#121212] lg:bg-white/95 lg:dark:bg-[#121212]/95 backdrop-blur-md rounded-t-3xl lg:rounded-3xl border-t border-x lg:border border-[#1A1A1A]/20 dark:border-white/20 p-5 lg:p-5 shadow-2xl space-y-4 animate-in slide-in-from-bottom lg:slide-in-from-right-6 duration-200 text-[#1A1A1A] dark:text-[#F8FAFC]">
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={t('reviewPanelTitle')}
+                className="fixed bottom-0 left-0 right-0 lg:bottom-auto lg:left-auto lg:top-20 lg:right-8 z-50 lg:z-40 w-full lg:w-[380px] max-h-[75dvh] lg:max-h-[82vh] overflow-y-auto overscroll-contain bg-white dark:bg-[#121212] lg:bg-white/95 lg:dark:bg-[#121212]/95 backdrop-blur-md rounded-t-3xl lg:rounded-3xl border-t border-x lg:border border-[#1A1A1A]/20 dark:border-white/20 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] lg:p-5 shadow-2xl space-y-4 animate-in slide-in-from-bottom lg:slide-in-from-right-6 duration-200 text-[#1A1A1A] dark:text-[#F8FAFC]"
+              >
                 {/* Mobile/Tablet Drawer visual handle indicator */}
                 <div className="w-12 h-1 bg-black/10 dark:bg-white/20 rounded-full mx-auto mb-1.5 lg:hidden shrink-0" />
                 {/* Review Panel Header */}
                 <div className="flex items-center justify-between pb-3 border-b border-[#1A1A1A]/10 dark:border-white/10 sticky top-0 bg-white/90 dark:bg-[#121212]/90 backdrop-blur-xs z-10 pt-1">
                   <div className="flex items-center gap-2">
-                    <CheckCheck className="w-5 h-5 text-red-500" />
+                    <CheckCheck className="w-5 h-5 text-red-500" strokeWidth={1.75} />
                     <h3 className="text-sm font-bold uppercase tracking-wider text-[#1A1A1A] dark:text-[#F8FAFC]">
                       {t('reviewPanelTitle')}
                     </h3>
@@ -3163,29 +3678,31 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     <button
                       type="button"
                       onClick={() => setShowReviewPanel(false)}
-                      className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#1A1A1A]/70 dark:text-[#F8FAFC]/80 hover:text-[#1A1A1A] hover:dark:text-white transition-colors"
+                      className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#1A1A1A]/70 dark:text-[#F8FAFC]/80 hover:text-[#1A1A1A] hover:dark:text-white transition-colors"
                       title="Fechar / Minimizar"
+                      aria-label="Minimizar"
                     >
-                      <Minimize2 className="w-4 h-4" />
+                      <Minimize2 className="w-4 h-4" strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowReviewPanel(false)}
-                      className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#1A1A1A]/70 dark:text-[#F8FAFC]/80 hover:text-[#1A1A1A] hover:dark:text-white transition-colors"
+                      className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#1A1A1A]/70 dark:text-[#F8FAFC]/80 hover:text-[#1A1A1A] hover:dark:text-white transition-colors"
+                      aria-label={t('cancel')}
                     >
-                      <X className="w-4 h-4" />
+                      <X className="w-4 h-4" strokeWidth={1.75} />
                     </button>
                   </div>
                 </div>
 
                 {/* LanguageTool Status & Mode Badge (RF-15, RF-16) */}
-                <div className="flex items-center justify-between text-[10px] font-bold px-1 py-1 rounded-xl bg-[#F5F5F0]/80 dark:bg-[#1A1A1A]/80 border border-[#1A1A1A]/10 dark:border-white/10 px-2.5">
+                <div className="flex items-center justify-between text-[10px] font-bold py-1.5 rounded-xl bg-[#F5F5F0]/80 dark:bg-[#1A1A1A]/80 border border-[#1A1A1A]/10 dark:border-white/10 px-2.5">
                   <span className="text-[#1A1A1A]/70 dark:text-[#F8FAFC]/70">
                     Motor:
                   </span>
                   {isCheckingLanguageTool ? (
-                    <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-extrabold animate-pulse">
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-ping" />
+                    <span className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-extrabold">
+                      <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.75} />
                       {t('checkingProgress')}
                     </span>
                   ) : isFallbackMode ? (
@@ -3207,7 +3724,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 {/* Language Selector (RF-01, CT-01) */}
                 <div className="space-y-1.5">
                   <label className="text-[10px] uppercase font-bold tracking-widest text-[#1A1A1A]/80 dark:text-[#F8FAFC]/90 flex items-center gap-1.5">
-                    <Globe className="w-3.5 h-3.5" />
+                    <Globe className="w-3.5 h-3.5" strokeWidth={1.75} />
                     <span>{t('spellingLanguage')}</span>
                   </label>
                   <select
@@ -3215,13 +3732,13 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     onChange={(e) =>
                       setReviewLanguage(e.target.value as ReviewLanguage)
                     }
-                    className="w-full bg-[#F5F5F0] dark:bg-[#1A1A1A] border border-[#1A1A1A]/15 dark:border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-[#1A1A1A] dark:text-[#F8FAFC] focus:outline-none focus:ring-1 focus:ring-red-500"
+                    className="w-full min-h-[44px] sm:min-h-[38px] bg-[#F5F5F0] dark:bg-[#1A1A1A] border border-[#1A1A1A]/15 dark:border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-[#1A1A1A] dark:text-[#F8FAFC] focus:outline-none focus:ring-1 focus:ring-red-500"
                   >
                     <option
                       value="auto"
                       className="bg-white dark:bg-[#121212] text-[#1A1A1A] dark:text-[#F8FAFC]"
                     >
-                      🌐 {t('autoDetectLanguage')} (Auto)
+                      {t('autoDetectLanguage')} (Auto)
                     </option>
                     <option
                       value="pt"
@@ -3258,7 +3775,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
 
                 {/* Auto-Correct Controls (RF-01, RF-02) */}
                 <div className="bg-[#F5F5F0]/50 dark:bg-[#1A1A1A]/50 border border-[#1A1A1A]/10 dark:border-white/10 rounded-xl p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center justify-between gap-4 min-h-[44px]">
                     <div className="flex flex-col space-y-0.5">
                       <span className="text-xs font-bold text-[#1A1A1A] dark:text-[#F8FAFC]">
                         {t('autoCorrectLabel')}
@@ -3269,9 +3786,12 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     </div>
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={autoCorrectEnabled}
+                      aria-label={t('autoCorrectLabel')}
                       onClick={() => setAutoCorrectEnabled(!autoCorrectEnabled)}
                       className={cn(
-                        'relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none',
+                        'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A] dark:focus-visible:ring-[#F5F5F0]',
                         autoCorrectEnabled
                           ? 'bg-red-500'
                           : 'bg-neutral-300 dark:bg-neutral-700',
@@ -3279,9 +3799,9 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     >
                       <span
                         className={cn(
-                          'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out',
+                          'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out',
                           autoCorrectEnabled
-                            ? 'translate-x-4'
+                            ? 'translate-x-5'
                             : 'translate-x-0',
                         )}
                       />
@@ -3292,9 +3812,9 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                   <button
                     type="button"
                     onClick={handleAutoCorrectAll}
-                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-red-500 hover:bg-red-600 active:bg-red-700 text-white font-bold text-xs shadow-sm transition-colors"
+                    className="w-full min-h-[44px] sm:min-h-[36px] flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-red-500 hover:bg-red-600 active:bg-red-700 text-white font-bold text-xs shadow-sm transition-colors"
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
+                    <Sparkles className="w-3.5 h-3.5" strokeWidth={1.75} />
                     <span>{t('autoCorrectAll')}</span>
                   </button>
                 </div>
@@ -3305,7 +3825,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     type="button"
                     onClick={() => setReviewFilterCategory('all')}
                     className={cn(
-                      'py-1.5 rounded-lg text-center transition-all',
+                      'min-h-[40px] sm:min-h-[32px] py-1.5 rounded-lg text-center transition-colors',
                       reviewFilterCategory === 'all'
                         ? 'bg-white dark:bg-[#252525] shadow-xs text-red-600 dark:text-red-400 font-extrabold'
                         : 'text-[#1A1A1A]/70 dark:text-[#F8FAFC]/70 hover:text-[#1A1A1A] hover:dark:text-white',
@@ -3317,7 +3837,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     type="button"
                     onClick={() => setReviewFilterCategory('spelling')}
                     className={cn(
-                      'py-1.5 rounded-lg text-center transition-all',
+                      'min-h-[40px] sm:min-h-[32px] py-1.5 rounded-lg text-center transition-colors',
                       reviewFilterCategory === 'spelling'
                         ? 'bg-white dark:bg-[#252525] shadow-xs text-red-600 dark:text-red-400 font-extrabold'
                         : 'text-[#1A1A1A]/70 dark:text-[#F8FAFC]/70 hover:text-[#1A1A1A] hover:dark:text-white',
@@ -3329,7 +3849,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     type="button"
                     onClick={() => setReviewFilterCategory('grammar')}
                     className={cn(
-                      'py-1.5 rounded-lg text-center transition-all',
+                      'min-h-[40px] sm:min-h-[32px] py-1.5 rounded-lg text-center transition-colors',
                       reviewFilterCategory === 'grammar'
                         ? 'bg-white dark:bg-[#252525] shadow-xs text-red-600 dark:text-red-400 font-extrabold'
                         : 'text-[#1A1A1A]/70 dark:text-[#F8FAFC]/70 hover:text-[#1A1A1A] hover:dark:text-white',
@@ -3341,7 +3861,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     type="button"
                     onClick={() => setReviewFilterCategory('punctuation')}
                     className={cn(
-                      'py-1.5 rounded-lg text-center transition-all',
+                      'min-h-[40px] sm:min-h-[32px] py-1.5 rounded-lg text-center transition-colors',
                       reviewFilterCategory === 'punctuation'
                         ? 'bg-white dark:bg-[#252525] shadow-xs text-red-600 dark:text-red-400 font-extrabold'
                         : 'text-[#1A1A1A]/70 dark:text-[#F8FAFC]/70 hover:text-[#1A1A1A] hover:dark:text-white',
@@ -3358,7 +3878,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     onClick={() => setShowPersonalDictModal(true)}
                     className="flex items-center gap-1.5 text-blue-500 dark:text-blue-400 hover:underline font-bold"
                   >
-                    <BookMarked className="w-3.5 h-3.5" />
+                    <BookMarked className="w-3.5 h-3.5" strokeWidth={1.75} />
                     <span>{t('personalDictionary')}</span>
                   </button>
                   <span className="text-[10px] font-mono text-[#1A1A1A]/65 dark:text-[#F8FAFC]/75 font-bold">
@@ -3374,7 +3894,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                       onClick={handleRestoreIgnoredWords}
                       className="flex items-center gap-1.5 text-red-600 dark:text-red-400 hover:underline font-bold"
                     >
-                      <RotateCcw className="w-3 h-3" />
+                      <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
                       <span>{t('restoreIgnoredWords')}</span>
                     </button>
                     <span className="text-[10px] font-mono text-[#1A1A1A]/65 dark:text-[#F8FAFC]/75 font-bold">
@@ -3392,7 +3912,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 <div className="space-y-2.5 pr-1">
                   {filteredIssues.length === 0 ? (
                     <div className="p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/20 text-center space-y-2">
-                      <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+                      <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" strokeWidth={1.75} />
                       <h4 className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
                         {t('noErrorsFound')}
                       </h4>
@@ -3405,7 +3925,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                       <div
                         key={issue.id}
                         onClick={() => handleNavigateToIssue(issue)}
-                        className="p-3 rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 bg-[#F5F5F0]/50 dark:bg-[#1A1A1A]/50 space-y-2 hover:border-red-500/50 hover:bg-red-500/5 transition-all cursor-pointer group text-[#1A1A1A] dark:text-[#F8FAFC]"
+                        className="p-3 rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 bg-[#F5F5F0]/50 dark:bg-[#1A1A1A]/50 space-y-2 hover:border-red-500/50 hover:bg-red-500/5 transition-colors duration-200 cursor-pointer group text-[#1A1A1A] dark:text-[#F8FAFC]"
                       >
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-1.5">
@@ -3442,7 +3962,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                             className="text-[10px] font-bold text-red-600 dark:text-red-400 hover:underline flex items-center gap-0.5 opacity-90 group-hover:opacity-100"
                           >
                             <span>{t('goToPage')}</span>
-                            <ChevronRight className="w-3 h-3" />
+                            <ChevronRight className="w-3 h-3" strokeWidth={1.75} />
                           </button>
                         </div>
 
@@ -3471,7 +3991,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                                     e.stopPropagation();
                                     handleApplySuggestion(issue, sug);
                                   }}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-[11px] font-bold transition-all active:scale-95"
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-[11px] font-bold transition-[background-color,transform] duration-200 active:scale-95"
                                 >
                                   {sug}
                                 </button>
@@ -3501,7 +4021,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                             }}
                             className="hover:underline flex items-center gap-1 hover:text-[#1A1A1A] hover:dark:text-white"
                           >
-                            <Plus className="w-3 h-3" />
+                            <Plus className="w-3 h-3" strokeWidth={1.75} />
                             <span>{t('addToDictionary')}</span>
                           </button>
                         </div>
@@ -3519,12 +4039,14 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
         popoverPosition &&
         createPortal(
           <div
+            role="dialog"
+            aria-label={activePopoverIssue.word}
             style={{ top: popoverPosition.top, left: popoverPosition.left }}
-            className="fixed z-50 w-72 bg-white dark:bg-[#1C1C1E] rounded-2xl border border-[#1A1A1A]/20 dark:border-white/20 p-4 shadow-2xl space-y-3 animate-in zoom-in-95 duration-150"
+            className="fixed z-50 w-72 max-w-[calc(100vw-24px)] bg-white dark:bg-[#1C1C1E] rounded-2xl border border-[#1A1A1A]/20 dark:border-white/20 p-4 shadow-2xl space-y-3 animate-in zoom-in-95 duration-200"
           >
             <div className="flex items-center justify-between pb-2 border-b border-[#1A1A1A]/10 dark:border-white/10">
               <div className="flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 text-red-500" />
+                <AlertTriangle className="w-4 h-4 text-red-500" strokeWidth={1.75} />
                 <span className="text-xs font-bold text-red-600 dark:text-red-400">
                   "{activePopoverIssue.word}"
                 </span>
@@ -3532,9 +4054,10 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
               <button
                 type="button"
                 onClick={() => setActivePopoverIssue(null)}
-                className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/5 opacity-60"
+                aria-label={t('cancel')}
+                className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/5 opacity-60 hover:opacity-100"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
 
@@ -3551,10 +4074,10 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                     onClick={() =>
                       handleApplySuggestion(activePopoverIssue, sug)
                     }
-                    className="w-full text-left px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-800 dark:text-emerald-300 text-xs font-bold transition-colors flex items-center justify-between"
+                    className="w-full min-h-[44px] sm:min-h-[40px] text-left px-3 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-800 dark:text-emerald-300 text-xs font-bold transition-colors flex items-center justify-between"
                   >
                     <span>{sug}</span>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <Check className="w-3.5 h-3.5 text-emerald-600" strokeWidth={1.75} />
                   </button>
                 ))}
               </div>
@@ -3565,16 +4088,16 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
               <button
                 type="button"
                 onClick={() => handleIgnoreWord(activePopoverIssue)}
-                className="px-2.5 py-1 rounded-lg bg-[#1A1A1A]/5 dark:bg-white/5 hover:bg-[#1A1A1A]/10 font-bold"
+                className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg bg-[#1A1A1A]/5 dark:bg-white/5 hover:bg-[#1A1A1A]/10 font-bold"
               >
                 {t('ignore')}
               </button>
               <button
                 type="button"
                 onClick={() => handleAddToDictionary(activePopoverIssue)}
-                className="px-2.5 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-800 dark:text-blue-300 font-bold flex items-center gap-1"
+                className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-800 dark:text-blue-300 font-bold flex items-center gap-1"
               >
-                <Plus className="w-3 h-3" />
+                <Plus className="w-3 h-3" strokeWidth={1.75} />
                 <span>{t('addToDictionary')}</span>
               </button>
             </div>
@@ -3584,11 +4107,20 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
       {/* Personal Dictionary Drawer / Modal */}
       {showPersonalDictModal &&
         createPortal(
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
-            <div className="bg-white dark:bg-[#121212] rounded-3xl border border-[#1A1A1A]/20 dark:border-white/20 p-6 max-w-md w-full shadow-2xl space-y-4">
+          <div
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200"
+            onClick={() => setShowPersonalDictModal(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('personalDictionary')}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-[#121212] rounded-3xl border border-[#1A1A1A]/20 dark:border-white/20 p-5 sm:p-6 max-w-md w-full max-h-[85dvh] overflow-y-auto overscroll-contain shadow-2xl space-y-4"
+            >
               <div className="flex items-center justify-between pb-3 border-b border-[#1A1A1A]/10 dark:border-white/10">
                 <div className="flex items-center gap-2">
-                  <BookMarked className="w-5 h-5 text-blue-400" />
+                  <BookMarked className="w-5 h-5 text-blue-400" strokeWidth={1.75} />
                   <h3 className="text-sm font-bold uppercase tracking-wider">
                     {t('personalDictionary')}
                   </h3>
@@ -3596,9 +4128,10 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 <button
                   type="button"
                   onClick={() => setShowPersonalDictModal(false)}
-                  className="p-1.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 opacity-60"
+                  aria-label={t('cancel')}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 opacity-60 hover:opacity-100"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4" strokeWidth={1.75} />
                 </button>
               </div>
 
@@ -3615,7 +4148,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                   dictWords.map((w) => (
                     <div
                       key={w}
-                      className="flex items-center justify-between p-2.5 rounded-xl bg-[#F5F5F0] dark:bg-[#1A1A1A] text-xs font-mono font-bold"
+                      className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#F5F5F0] dark:bg-[#1A1A1A] text-xs font-mono font-bold"
                     >
                       <span>{w}</span>
                       <button
@@ -3630,10 +4163,11 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                           );
                           setDictWords(updated);
                         }}
-                        className="p-1 text-red-500 hover:text-red-700"
+                        className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-red-500 hover:bg-red-500/10"
                         title="Remover do dicionário"
+                        aria-label={`Remover ${w}`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                       </button>
                     </div>
                   ))
@@ -3648,7 +4182,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                       clearPersonalDictionary();
                       setDictWords([]);
                     }}
-                    className="text-xs font-bold text-red-500 hover:underline"
+                    className="min-h-[44px] px-2 text-xs font-bold text-red-500 hover:underline"
                   >
                     {t('clearPersonalDictionary')}
                   </button>
@@ -3656,7 +4190,7 @@ export const StoryEditor = forwardRef<StoryEditorHandle, StoryEditorProps>(
                 <button
                   type="button"
                   onClick={() => setShowPersonalDictModal(false)}
-                  className="ml-auto px-4 py-2 rounded-xl bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A] text-xs font-bold uppercase tracking-wider"
+                  className="ml-auto min-h-[44px] px-5 py-2 rounded-xl bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A] text-xs font-bold uppercase tracking-wider"
                 >
                   {t('cancel')}
                 </button>

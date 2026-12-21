@@ -7,7 +7,7 @@ interface MetaTagOptions {
 
 const DEFAULT_TITLE = 'INKORA - Biblioteca Digital';
 const DEFAULT_DESCRIPTION = 'Leia, crie e compartilhe histórias incríveis no INKORA.';
-const DEFAULT_IMAGE = 'https://oevidente.github.io/Biblioteca/favicon.png';
+const DEFAULT_IMAGE = 'https://oevidente.github.io/Biblioteca/icons/og-image-v2.png';
 
 export function updateMetaTags(options: MetaTagOptions) {
   const title = options.title ? `${options.title} | INKORA` : DEFAULT_TITLE;

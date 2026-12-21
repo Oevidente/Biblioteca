@@ -22,7 +22,6 @@ import {
   Sparkles, 
   Clock, 
   BookOpen, 
-  Feather, 
   Library, 
   User as UserIcon,
   RefreshCw
@@ -52,9 +51,9 @@ export function Community() {
   }, [searchParams]);
 
   // Load global activity mural data
-  const loadGlobalActivitiesData = async () => {
+  const loadGlobalActivitiesData = async (forceRefresh = false) => {
     setLoadingGlobalActivities(true);
-    const activitiesData = await fetchGlobalActivities();
+    const activitiesData = await fetchGlobalActivities(forceRefresh);
     setGlobalActivities(activitiesData);
     setLoadingGlobalActivities(false);
   };
@@ -71,13 +70,18 @@ export function Community() {
     } else {
       let isCancelled = false;
       setIsSearching(true);
-      searchUsers(searchQuery, currentUserProfile?.uid).then((results) => {
-        if (!isCancelled) {
-          setSearchResults(results);
-          setIsSearching(false);
-        }
-      });
-      return () => { isCancelled = true; };
+      const timerId = window.setTimeout(() => {
+        searchUsers(searchQuery, currentUserProfile?.uid).then((results) => {
+          if (!isCancelled) {
+            setSearchResults(results);
+            setIsSearching(false);
+          }
+        });
+      }, 250);
+      return () => {
+        isCancelled = true;
+        window.clearTimeout(timerId);
+      };
     }
   }, [searchQuery, currentUserProfile?.uid]);
 
@@ -99,7 +103,7 @@ export function Community() {
   };
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-300 pb-12">
+    <div className="space-y-8 animate-in fade-in duration-200 pb-12">
       {/* 1. COMMUNITY HERO HEADER */}
       <div className="relative rounded-3xl overflow-hidden paper-card p-6 sm:p-8 md:p-10 shadow-lg">
         {/* Decorative Cover Accent */}
@@ -107,7 +111,7 @@ export function Community() {
         
         <div className="relative z-10 flex flex-col sm:flex-row items-center sm:items-end gap-6 pt-8">
           <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold shadow-md shrink-0 border border-blue-500/10">
-            <Users className="w-8 h-8" />
+            <Users className="w-8 h-8" strokeWidth={1.75} />
           </div>
           <div className="flex-1 text-center sm:text-left space-y-1">
             <h1 className="font-serif font-bold text-2xl sm:text-3xl tracking-tight">{t("communityTitle")}</h1>
@@ -122,7 +126,7 @@ export function Community() {
       <div className="paper-card rounded-2xl p-4 sm:p-6 shadow-sm border border-black/5 dark:border-white/5">
         <form onSubmit={handleUserSearchSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 opacity-40" />
+            <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 opacity-40" strokeWidth={1.75} />
             <input
               type="text"
               value={searchQuery}
@@ -136,7 +140,7 @@ export function Community() {
               <button 
                 type="button" 
                 onClick={handleClearSearch} 
-                className="flex-1 sm:flex-none px-3 sm:px-4 py-3 rounded-2xl text-xs font-bold paper-btn-light border border-black/10 dark:border-white/10 whitespace-nowrap overflow-hidden text-ellipsis"
+                className="flex-1 sm:flex-none min-h-[44px] px-3 sm:px-4 py-2.5 rounded-2xl text-xs font-bold paper-btn-light border border-black/10 dark:border-white/10 whitespace-nowrap overflow-hidden text-ellipsis"
               >
                 {t("clear")}
               </button>
@@ -144,7 +148,7 @@ export function Community() {
             <button 
               type="submit" 
               disabled={isSearching} 
-              className="flex-1 sm:flex-none px-4 sm:px-6 py-3 rounded-2xl text-xs font-bold uppercase tracking-widest paper-btn-dark shadow-sm whitespace-nowrap overflow-hidden text-ellipsis"
+              className="flex-1 sm:flex-none min-h-[44px] px-4 sm:px-6 py-2.5 rounded-2xl text-xs font-bold uppercase tracking-widest paper-btn-dark shadow-sm whitespace-nowrap overflow-hidden text-ellipsis disabled:opacity-50"
             >
               {isSearching ? t("searching") : t("search")}
             </button>
@@ -175,7 +179,7 @@ export function Community() {
               {searchResults.map((u) => (
                 <div 
                   key={u.uid} 
-                  className="paper-card rounded-2xl p-4 flex items-center justify-between gap-4 shadow-sm hover:border-blue-500/40 dark:hover:border-blue-400/40 transition-all duration-300"
+                  className="paper-card rounded-2xl p-4 flex items-center justify-between gap-4 shadow-sm hover:border-blue-500/40 dark:hover:border-blue-400/40 transition-colors duration-200"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div 
@@ -186,6 +190,10 @@ export function Community() {
                         <img 
                           src={formatCoverUrl(u.photoURL)} 
                           alt={u.displayName || u.username} 
+                          width={48}
+                          height={48}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover" 
                           referrerPolicy="no-referrer" 
                         />
@@ -219,20 +227,22 @@ export function Community() {
                   </div>
 
                   <button
+                    type="button"
                     onClick={() => navigate(u.username ? `/user/${u.username}` : `/profile/${u.uid}`)}
-                    className="px-3.5 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 paper-btn-dark flex items-center gap-1.5 hover:scale-105 transition-transform"
+                    className="min-h-[40px] px-3.5 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 paper-btn-dark inline-flex items-center gap-1.5 hover:scale-105 transition-transform"
                   >
-                    <UserIcon className="w-3 h-3" />
+                    <UserIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                     <span>{t("viewProfile")}</span>
                   </button>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="text-center py-16 paper-card rounded-2xl space-y-3 border border-black/5 dark:border-white/5 animate-in fade-in">
-              <Users className="w-8 h-8 mx-auto opacity-40 text-blue-500/60" />
+            <div className="text-center py-16 paper-card rounded-2xl space-y-3 border border-dashed border-[#1A1A1A]/20 dark:border-white/20 animate-in fade-in duration-200">
+              <Users className="w-8 h-8 mx-auto opacity-40 text-blue-500/60" strokeWidth={1.75} />
               <p className="text-xs uppercase font-bold tracking-widest opacity-60">{t("noReadersFound")}</p>
               <button 
+                type="button"
                 onClick={handleClearSearch}
                 className="text-xs font-bold uppercase tracking-widest border-b border-current pt-2 hover:opacity-80"
               >
@@ -250,34 +260,35 @@ export function Community() {
               <p className="text-[11px] opacity-65">{t("activityWallDesc")}</p>
             </div>
             <button 
-              onClick={loadGlobalActivitiesData}
+              type="button"
+              onClick={() => loadGlobalActivitiesData(true)}
               disabled={loadingGlobalActivities}
-              className="text-[10px] font-bold uppercase tracking-widest paper-btn-light px-3.5 py-2 rounded-full border border-black/10 dark:border-white/10 flex items-center gap-1.5"
+              className="min-h-[40px] text-[10px] font-bold uppercase tracking-widest paper-btn-light px-3.5 py-2 rounded-full border border-black/10 dark:border-white/10 inline-flex items-center gap-1.5 disabled:opacity-50"
             >
-              <RefreshCw className={`w-3 h-3 ${loadingGlobalActivities ? "animate-spin" : ""}`} />
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loadingGlobalActivities ? "animate-spin" : ""}`} strokeWidth={1.75} />
               <span>{loadingGlobalActivities ? t("updating") : t("update")}</span>
             </button>
           </div>
 
           {loadingGlobalActivities && globalActivities.length === 0 ? (
-            <div className="text-center py-20 paper-card rounded-2xl space-y-4 border border-black/5 dark:border-white/5">
+            <div className="text-center py-20 paper-card rounded-2xl space-y-4 border border-dashed border-[#1A1A1A]/20 dark:border-white/20">
               <div className="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto"></div>
               <p className="text-xs font-serif opacity-60">{t("loadingCommunity")}</p>
             </div>
           ) : globalActivities.length === 0 ? (
-            <div className="text-center py-16 paper-card rounded-2xl space-y-3 border border-black/5 dark:border-white/5">
-              <Sparkles className="w-8 h-8 mx-auto text-blue-500/60 animate-pulse" />
+            <div className="text-center py-16 paper-card rounded-2xl space-y-3 border border-dashed border-[#1A1A1A]/20 dark:border-white/20">
+              <Sparkles className="w-8 h-8 mx-auto text-blue-500/60" strokeWidth={1.75} />
               <p className="text-xs uppercase font-bold tracking-widest opacity-65">{t("wallQuiet")}</p>
               <p className="text-[11px] opacity-55 max-w-xs mx-auto">
                 {t("wallEmptyHint")}
               </p>
             </div>
           ) : (
-            <div className="space-y-4 animate-in fade-in duration-300">
+            <div className="space-y-4 animate-in fade-in duration-200">
               {globalActivities.map((act, i) => (
                 <div 
                   key={act.id || i} 
-                  className="paper-card rounded-2xl p-5 flex gap-4 items-start border-l-4 border-blue-500/30 dark:border-blue-400/30 hover:border-blue-500 dark:hover:border-blue-400 transition-all duration-300 shadow-sm"
+                  className="paper-card rounded-2xl p-5 flex gap-4 items-start border-l-4 border-blue-500/30 dark:border-blue-400/30 hover:border-blue-500 dark:hover:border-blue-400 transition-colors duration-200 shadow-sm"
                 >
                   {/* USER AVATAR */}
                   <button 
@@ -288,6 +299,10 @@ export function Community() {
                       <img 
                         src={formatCoverUrl(act.userPhoto)} 
                         alt={act.userName} 
+                        width={44}
+                        height={44}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover" 
                         referrerPolicy="no-referrer" 
                       />
@@ -329,17 +344,17 @@ export function Community() {
                         {act.type === "published" && act.targetId.startsWith("pl_") ? (
                           <button 
                             onClick={() => { navigate("/"); }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-500/20 hover:scale-[1.02] active:scale-95 transition-all"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-500/20 hover:scale-[1.02] active:scale-95 transition-transform duration-200"
                           >
-                            <Library className="w-3.5 h-3.5" />
+                            <Library className="w-3.5 h-3.5" strokeWidth={1.75} />
                             <span>{t("viewPlaylists")}</span>
                           </button>
                         ) : (
                           <button 
                             onClick={() => { navigate(`${getStoryLink(act.targetId, act.targetTitle)}`); }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20 hover:scale-[1.02] active:scale-95 transition-all"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20 hover:scale-[1.02] active:scale-95 transition-transform duration-200"
                           >
-                            <BookOpen className="w-3.5 h-3.5" />
+                            <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
                             <span>{t("readStory")}</span>
                           </button>
                         )}
@@ -348,7 +363,7 @@ export function Community() {
 
                     {/* DATE FOOTER */}
                     <div className="flex items-center gap-1 mt-3.5 text-[9px] opacity-40 font-mono">
-                      <Clock className="w-3 h-3" />
+                      <Clock className="w-3 h-3" strokeWidth={1.75} />
                       <span>
                         {new Date(act.createdAt).toLocaleDateString("pt-BR", { 
                           day: "2-digit", 

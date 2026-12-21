@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useMemo, type FormEvent } from 'react';
+import { useEffect, useState, useRef, useMemo, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   db,
@@ -13,7 +13,6 @@ import {
   updateDoc,
   increment,
   setDoc,
-  where,
   isFirestoreQuotaExceeded,
   markFirestoreQuotaExceeded,
   isFirestoreDailyWriteQuotaError,
@@ -26,7 +25,6 @@ import {
   Star,
   MessageSquare,
   CheckCircle,
-  ShieldAlert,
   User as UserIcon,
   ArrowUp,
   Clock,
@@ -42,10 +40,10 @@ import {
   Plus,
   X,
   Languages,
-  Globe,
   Heart,
   List,
   MoreHorizontal,
+  Loader2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth, ADMIN_EMAIL } from '../contexts/AuthContext';
@@ -146,10 +144,22 @@ export function Reader({
   const { user, profile } = useAuth();
   const { language, t } = useLanguage();
 
-  const [story, setStory] = useState<StoryData | null>(
-    previewData?.story || null,
-  );
-  const [loading, setLoading] = useState(!previewData);
+  const [story, setStory] = useState<StoryData | null>(() => {
+    if (previewData?.story) return previewData.story;
+    if (!id) return null;
+    try {
+      const cachedStories = localStorage.getItem('inkora_cached_stories');
+      if (cachedStories) {
+        const list = JSON.parse(cachedStories);
+        const found = list.find((s: any) => s.id === id);
+        if (found) return found as StoryData;
+      }
+    } catch {
+      // ignore local cache read failure
+    }
+    return null;
+  });
+  const [loading, setLoading] = useState(() => !previewData && !story);
   const [currentPage, setCurrentPage] = useState(0);
   const [maxPage, setMaxPage] = useState(0);
   const maxPageRef = useRef<number>(0);
@@ -244,6 +254,10 @@ export function Reader({
   const [approvedComments, setApprovedComments] = useState<CommentData[]>([]);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [scrollProgress, setScrollProgress] = useState(0);
+  const [hasPassedHeader, setHasPassedHeader] = useState(false);
+  const [isChromeVisible, setIsChromeVisible] = useState(true);
+  const lastReaderScrollYRef = useRef(0);
+  const tapCooldownRef = useRef(0);
 
   // Advanced Typography & Themes
   const [fontFamily, setFontFamily] = useState<
@@ -296,6 +310,39 @@ export function Reader({
     null,
   );
   const pendingTocScrollRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const isModalOpen =
+      showNotesDrawer ||
+      showPlaylistModal ||
+      (showTocSidebar && window.innerWidth < 768);
+    if (!isModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [showNotesDrawer, showPlaylistModal, showTocSidebar]);
+
+  useEffect(() => {
+    if (!showMoreMenu && !showNotesDrawer && !showPlaylistModal && !showTocSidebar) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showPlaylistModal) {
+        setShowPlaylistModal(false);
+      } else if (showNotesDrawer) {
+        setShowNotesDrawer(false);
+      } else if (showMoreMenu) {
+        setShowMoreMenu(false);
+      } else if (showTocSidebar && window.innerWidth < 768) {
+        setShowTocSidebar(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showMoreMenu, showNotesDrawer, showPlaylistModal, showTocSidebar]);
 
   const extractTocHeadingsFromPages = (
     pages: { [pageIdx: number]: string },
@@ -482,7 +529,7 @@ export function Reader({
         for (const el of Array.from(els)) {
           const htmlEl = el as HTMLElement;
           if ((htmlEl.textContent || '').trim() === h.text) {
-            htmlEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            htmlEl.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
             break;
           }
         }
@@ -500,7 +547,7 @@ export function Reader({
         for (const el of Array.from(els)) {
           const htmlEl = el as HTMLElement;
           if ((htmlEl.textContent || '').trim() === targetText) {
-            htmlEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            htmlEl.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
             break;
           }
         }
@@ -603,34 +650,90 @@ export function Reader({
     }
   }, [eyeComfortIntensity, previewData]);
 
-  // Monitor scroll height to show/hide "return to top" button and update progress
-  useEffect(() => {
-    const handleScroll = () => {
-      if (window.scrollY > 400) {
-        setShowScrollTop(true);
-      } else {
-        setShowScrollTop(false);
-      }
+  const getScrollBehavior = (): ScrollBehavior =>
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? 'auto'
+      : 'smooth';
 
-      // Read progress logic
+  // Monitor scroll height to show/hide reader chrome, "return to top" button and update progress
+  useEffect(() => {
+    let rafId = 0;
+    lastReaderScrollYRef.current = window.scrollY;
+
+    const updateScrollState = () => {
+      rafId = 0;
+      const currentY = window.scrollY;
+      const docHeight =
+        document.documentElement.scrollHeight -
+        document.documentElement.clientHeight;
+
+      setShowScrollTop((prev) => {
+        const next = currentY > 400;
+        return prev === next ? prev : next;
+      });
+
+      const passed = !previewData && currentY > 260;
+      setHasPassedHeader((prev) => (prev === passed ? prev : passed));
+
+      const isAtChapterEnd = docHeight > 120 && currentY >= docHeight - 100;
+      const delta = currentY - lastReaderScrollYRef.current;
+
+      if (!passed || isAtChapterEnd) {
+        setIsChromeVisible((prev) => (prev ? prev : true));
+      } else if (delta > 8 && Date.now() > tapCooldownRef.current) {
+        setIsChromeVisible((prev) => (prev ? false : prev));
+      } else if (delta < -8) {
+        setIsChromeVisible((prev) => (prev ? prev : true));
+      }
+      lastReaderScrollYRef.current = currentY;
+
       if (story && story.totalPages > 0) {
-        const docHeight =
-          document.documentElement.scrollHeight -
-          document.documentElement.clientHeight;
         const currentScrollPercent =
-          docHeight > 0 ? window.scrollY / docHeight : 1;
+          docHeight > 0 ? currentY / docHeight : 1;
         const overallProgress =
           ((currentPage + currentScrollPercent) / story.totalPages) * 100;
-        setScrollProgress(Math.min(overallProgress, 100));
+        setScrollProgress(Math.min(Math.max(overallProgress, 0), 100));
       }
     };
-    window.addEventListener('scroll', handleScroll);
-    handleScroll(); // Initial check
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, [currentPage, story]);
+    const handleScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(updateScrollState);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    updateScrollState(); // Initial check
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [currentPage, story, previewData]);
 
   const scrollToTop = () => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: getScrollBehavior() });
+  };
+
+  const handleReadingSurfaceClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (previewData || !hasPassedHeader) return;
+    const selection = window.getSelection()?.toString().trim();
+    if (selection) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'a, button, input, select, textarea, img, [role="button"], [role="dialog"]',
+      )
+    ) {
+      return;
+    }
+    if (showMoreMenu) {
+      setShowMoreMenu(false);
+      return;
+    }
+    if (showFormattingPanel) {
+      setShowFormattingPanel(false);
+      return;
+    }
+    tapCooldownRef.current = Date.now() + 260;
+    setIsChromeVisible((prev) => !prev);
   };
 
   // Load Story metadata & saved progress
@@ -746,7 +849,7 @@ export function Reader({
         description: `Leia "${story.title}" ${story.author ? `por ${story.author}` : ''} no INKORA.`,
         image:
           story.coverImage ||
-          'https://oevidente.github.io/Biblioteca/favicon.png',
+          'https://oevidente.github.io/Biblioteca/icons/og-image-v2.png',
         url: window.location.href,
       });
     } else {
@@ -855,7 +958,9 @@ export function Reader({
     setMaxPage(currentMax);
 
     if (!story || !id || !isInitialProgressLoaded.current) return;
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: getScrollBehavior() });
+    setHasPassedHeader(false);
+    setIsChromeVisible(true);
 
     // 1. Save local progress
     localStorage.setItem(`progress_${id}`, currentPage.toString());
@@ -1037,9 +1142,9 @@ export function Reader({
   if (isScheduledFuture && !isAdmin && !isAuthor) {
     const releaseDate = new Date(story.scheduledReleaseAt!);
     return (
-      <div className="max-w-[600px] mx-auto py-20 px-6 text-center font-serif space-y-6 animate-in fade-in duration-500">
-        <div className="w-16 h-16 bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-full flex items-center justify-center mx-auto mb-4 animate-pulse">
-          <Clock className="w-8 h-8" />
+      <div className="max-w-[600px] mx-auto py-20 px-6 text-center font-serif space-y-6 animate-in fade-in duration-200">
+        <div className="w-16 h-16 bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
+          <Clock className="w-8 h-8" strokeWidth={1.75} />
         </div>
         <h2 className="text-2xl sm:text-3xl font-bold text-[#1A1A1A] dark:text-[#F5F5F0]">
           <TranslatedText text={story.title} />
@@ -1062,7 +1167,7 @@ export function Reader({
             to="/"
             className="inline-flex items-center gap-2 text-xs uppercase font-bold tracking-widest border-b border-current pb-1 hover:opacity-80 transition-opacity"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> {t('backToLibrary')}
+            <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.75} /> {t('backToLibrary')}
           </Link>
         </div>
       </div>
@@ -1071,17 +1176,389 @@ export function Reader({
 
   const hasNext = currentPage < (story?.totalPages || 1) - 1;
   const hasPrev = currentPage > 0;
+  const effectiveChromeVisible =
+    isChromeVisible ||
+    showFormattingPanel ||
+    showMoreMenu ||
+    showNotesDrawer ||
+    showPlaylistModal;
+
+  const moreMenuContent = !previewData && (
+    <>
+      {/* Offline Download Option */}
+      <button
+        type="button"
+        onClick={async () => {
+          setShowMoreMenu(false);
+          if (!user) {
+            window.dispatchEvent(
+              new CustomEvent('open-auth-modal', {
+                detail: { mode: 'login' },
+              }),
+            );
+            return;
+          }
+          if (!id || !story) return;
+          if (isDownloaded) {
+            await removeOfflineStory(id);
+            setIsDownloaded(false);
+          } else {
+            setIsDownloading(true);
+            const pagesMap: { [pageIndex: number]: string } = {};
+            try {
+              const pSnap = await getDocs(
+                query(
+                  collection(db, `stories/${id}/pages`),
+                  orderBy('index', 'asc'),
+                ),
+              );
+              pSnap.docs.forEach((d) => {
+                const data = d.data();
+                pagesMap[data.index || 0] = cleanStoryHtml(data.content || '');
+              });
+              await saveStoryOffline({
+                id,
+                title: story.title,
+                author: story.author,
+                coverImage: story.coverImage,
+                totalPages: story.totalPages,
+                wordCount: story.wordCount,
+                pages: pagesMap,
+                downloadedAt: new Date().toISOString(),
+              });
+              setIsDownloaded(true);
+            } catch (e) {
+              console.error('Error saving offline:', e);
+            } finally {
+              setIsDownloading(false);
+            }
+          }
+        }}
+        disabled={isDownloading}
+        className={cn(
+          'w-full min-h-[44px] px-3 py-2.5 rounded-xl text-xs font-bold transition-colors duration-200 flex items-center gap-3 text-left',
+          isDownloaded
+            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+            : 'hover:bg-black/5 dark:hover:bg-white/5 opacity-85 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+        )}
+      >
+        <Download className="w-4 h-4 shrink-0 text-emerald-500" strokeWidth={1.75} />
+        <span className="truncate">
+          {isDownloading
+            ? '...'
+            : isDownloaded
+              ? t('downloadedOffline')
+              : t('downloadForOffline')}
+        </span>
+      </button>
+
+      {/* Add to Playlist Option */}
+      <button
+        type="button"
+        onClick={() => {
+          setShowMoreMenu(false);
+          if (!user) {
+            window.dispatchEvent(
+              new CustomEvent('open-auth-modal', {
+                detail: { mode: 'login' },
+              }),
+            );
+            return;
+          }
+          loadPlaylists();
+          setShowPlaylistModal(true);
+        }}
+        className="w-full min-h-[44px] px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-black/5 dark:hover:bg-white/5 opacity-85 hover:opacity-100 transition-colors duration-200 flex items-center gap-3 text-left text-[#1A1A1A] dark:text-[#F5F5F0]"
+      >
+        <ListPlus className="w-4 h-4 text-blue-500 shrink-0" strokeWidth={1.75} />
+        <span>{t('addToPlaylist')}</span>
+      </button>
+
+      {/* Translation Toggle Option */}
+      {language !== 'pt' && (
+        <button
+          type="button"
+          onClick={() => {
+            setShowMoreMenu(false);
+            setIsTranslationEnabled(!isTranslationEnabled);
+          }}
+          className={cn(
+            'w-full min-h-[44px] px-3 py-2.5 rounded-xl text-xs font-bold transition-colors duration-200 flex items-center gap-3 text-left',
+            isTranslationEnabled
+              ? 'bg-violet-500/10 text-violet-700 dark:text-violet-300 font-extrabold'
+              : 'hover:bg-black/5 dark:hover:bg-white/5 opacity-85 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+          )}
+        >
+          <Languages className="w-4 h-4 shrink-0 text-violet-400" strokeWidth={1.75} />
+          <span className="truncate">
+            {isTranslationEnabled
+              ? t('showOriginalText')
+              : t('translateStory')}
+          </span>
+        </button>
+      )}
+    </>
+  );
+
+  const formattingPanelContent = (
+    <>
+      {/* 1. Font Family */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-black/5 dark:border-white/5">
+        <div className="flex items-center gap-2 shrink-0">
+          <Type className="w-4 h-4 opacity-80 text-blue-400" strokeWidth={1.75} />
+          <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+            {t('fontFamily')}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl w-full sm:w-auto paper-card">
+          <button
+            type="button"
+            onClick={() => setFontFamily('serif')}
+            aria-pressed={fontFamily === 'serif'}
+            className={cn(
+              'flex-1 min-w-[80px] min-h-[44px] sm:flex-none px-3 py-1.5 rounded-lg text-xs font-serif font-bold transition-colors duration-200 text-center',
+              fontFamily === 'serif'
+                ? 'paper-btn-dark shadow-sm'
+                : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+            )}
+          >
+            Serif
+          </button>
+          <button
+            type="button"
+            onClick={() => setFontFamily('sans')}
+            aria-pressed={fontFamily === 'sans'}
+            className={cn(
+              'flex-1 min-w-[80px] min-h-[44px] sm:flex-none px-3 py-1.5 rounded-lg text-xs font-sans font-bold transition-colors duration-200 text-center',
+              fontFamily === 'sans'
+                ? 'paper-btn-dark shadow-sm'
+                : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+            )}
+          >
+            Sans
+          </button>
+          <button
+            type="button"
+            onClick={() => setFontFamily('opendyslexic')}
+            aria-pressed={fontFamily === 'opendyslexic'}
+            className={cn(
+              'flex-1 min-w-[100px] min-h-[44px] sm:flex-none px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 font-opendyslexic text-center truncate',
+              fontFamily === 'opendyslexic'
+                ? 'paper-btn-accent font-extrabold shadow-sm'
+                : 'opacity-70 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+            )}
+            title={t('openDyslexic')}
+          >
+            Dyslexic
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Reading Theme */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-black/5 dark:border-white/5">
+        <div className="flex items-center gap-2 shrink-0">
+          {readerMode === 'dark' ? (
+            <Moon className="w-4 h-4 opacity-60 text-indigo-400" strokeWidth={1.75} />
+          ) : (
+            <Sun className="w-4 h-4 opacity-60 text-blue-500" strokeWidth={1.75} />
+          )}
+          <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+            {t('readingTheme')}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 p-1 rounded-xl w-full sm:w-auto paper-card">
+          <button
+            type="button"
+            onClick={() => setReaderMode('light')}
+            aria-pressed={readerMode === 'light'}
+            className={cn(
+              'flex-1 min-w-[100px] min-h-[44px] sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-colors duration-200 text-center flex items-center justify-center gap-1.5',
+              readerMode === 'light'
+                ? 'bg-blue-100 text-blue-900 border border-blue-200 shadow-sm'
+                : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+            )}
+          >
+            <Sun
+              className={cn(
+                'w-3.5 h-3.5 text-blue-500',
+                readerMode === 'light' && 'fill-blue-500/20',
+              )}
+              strokeWidth={readerMode === 'light' ? 2.25 : 1.75}
+            />
+            <span>{t('lightTheme').split(' ')[0]}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReaderMode('dark')}
+            aria-pressed={readerMode === 'dark'}
+            className={cn(
+              'flex-1 min-w-[100px] min-h-[44px] sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-colors duration-200 text-center flex items-center justify-center gap-1.5',
+              readerMode === 'dark'
+                ? 'paper-btn-dark shadow-sm'
+                : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+            )}
+          >
+            <Moon
+              className={cn(
+                'w-3.5 h-3.5 text-indigo-300',
+                readerMode === 'dark' && 'fill-indigo-300/20',
+              )}
+              strokeWidth={readerMode === 'dark' ? 2.25 : 1.75}
+            />
+            <span>{t('darkTheme').split(' ')[0]}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 3. Margins & Line Spacing */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 border-b border-black/5 dark:border-white/5 font-sans">
+        {/* Margins */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 flex-1">
+          <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+            {t('marginSize')}
+          </span>
+          <div className="flex items-center gap-1 p-1 rounded-xl paper-card w-full sm:w-auto">
+            {[
+              { label: t('narrowMargin'), val: 'narrow' },
+              { label: t('normalMargin'), val: 'normal' },
+              { label: t('wideMargin'), val: 'wide' },
+            ].map((m) => (
+              <button
+                key={m.val}
+                type="button"
+                onClick={() => setMarginSize(m.val as any)}
+                aria-pressed={marginSize === m.val}
+                className={cn(
+                  'flex-1 sm:flex-none min-h-[44px] px-3 py-1.5 text-xs font-bold rounded-lg transition-colors duration-200',
+                  marginSize === m.val
+                    ? 'paper-btn-dark shadow-sm'
+                    : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+                )}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Line Spacing */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 flex-1 font-sans">
+          <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+            {t('lineSpacing')}
+          </span>
+          <div className="flex items-center gap-1 p-1 rounded-xl paper-card w-full sm:w-auto">
+            {[
+              { label: '1.4', val: 'compact' },
+              { label: '1.8', val: 'relaxed' },
+              { label: '2.2', val: 'loose' },
+            ].map((ls) => (
+              <button
+                key={ls.val}
+                type="button"
+                onClick={() => setLineSpacing(ls.val as any)}
+                aria-pressed={lineSpacing === ls.val}
+                className={cn(
+                  'flex-1 sm:flex-none min-h-[44px] px-3 py-1.5 text-xs font-bold rounded-lg transition-colors duration-200',
+                  lineSpacing === ls.val
+                    ? 'paper-btn-dark shadow-sm'
+                    : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
+                )}
+              >
+                {ls.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 4. Eye Comfort */}
+      <div className="flex flex-col md:flex-row items-center justify-between gap-3 font-sans">
+        <div className="flex items-center gap-2.5 w-full md:w-auto min-w-0">
+          <div
+            className={cn(
+              'p-2 rounded-xl transition-colors shrink-0 flex items-center justify-center',
+              eyeComfortIntensity > 0
+                ? 'bg-amber-400/20 text-amber-700 dark:text-amber-300'
+                : 'bg-[#1A1A1A]/5 dark:bg-white/5 opacity-60',
+            )}
+          >
+            <Eye className="w-4 h-4" strokeWidth={1.75} />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h3 className="text-xs font-bold font-serif uppercase tracking-wider">
+                {t('eyeComfort')}
+              </h3>
+              {eyeComfortIntensity > 0 && (
+                <span className="text-[9px] bg-amber-400/25 text-amber-900 dark:text-amber-200 font-mono font-bold px-2 py-0.5 rounded-full">
+                  {eyeComfortIntensity}%
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto min-w-0">
+          {/* Slider */}
+          <div className="flex items-center gap-2.5 w-full sm:flex-1 sm:min-w-[180px] min-h-[44px] px-3 py-1.5 rounded-xl paper-card">
+            <Sun className="w-3.5 h-3.5 opacity-60 shrink-0 text-amber-500" strokeWidth={1.75} />
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={eyeComfortIntensity}
+              onChange={(e) => setEyeComfortIntensity(Number(e.target.value))}
+              className="w-full h-1.5 bg-[#1A1A1A]/10 dark:bg-white/20 rounded-lg appearance-none cursor-pointer accent-amber-500"
+              title={t('filterIntensity')}
+              aria-label={t('filterIntensity')}
+            />
+            <span className="text-[10px] font-mono font-bold w-9 text-right shrink-0">
+              {eyeComfortIntensity}%
+            </span>
+          </div>
+
+          {/* Quick Presets */}
+          <div className="flex items-center gap-1 w-full sm:w-auto justify-start sm:justify-end">
+            {[
+              { label: t('off'), val: 0 },
+              { label: '25%', val: 25 },
+              { label: '50%', val: 50 },
+              { label: '75%', val: 75 },
+            ].map((preset) => (
+              <button
+                key={preset.val}
+                type="button"
+                onClick={() => setEyeComfortIntensity(preset.val)}
+                aria-pressed={eyeComfortIntensity === preset.val}
+                className={cn(
+                  'flex-1 sm:flex-none min-h-[44px] text-[9px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-colors duration-200',
+                  eyeComfortIntensity === preset.val
+                    ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/40 font-extrabold shadow-sm'
+                    : 'opacity-70 hover:opacity-100 paper-btn-light text-[#1A1A1A] dark:text-[#F5F5F0]',
+                )}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </>
+  );
 
   return (
-    <div className="max-w-[1280px] mx-auto pb-20 pt-4 relative">
+    <div className="max-w-[1280px] mx-auto pb-safe-floating pt-4 relative">
       {/* Floating TOC Sidebar Trigger Button (when closed on desktop) */}
       {!previewData && !showTocSidebar && (
         <button
+          type="button"
           onClick={() => setShowTocSidebar(true)}
-          className="fixed left-4 top-32 z-40 hidden xl:flex items-center gap-2 px-3.5 py-2.5 rounded-2xl paper-card shadow-lg hover:scale-105 transition-all text-xs font-bold uppercase tracking-wider"
+          className="fixed left-4 top-32 z-40 hidden xl:flex items-center gap-2 min-h-[44px] px-3.5 py-2.5 rounded-2xl paper-card shadow-lg hover:scale-105 transition-transform duration-200 text-xs font-bold uppercase tracking-wider"
           title={t('tableOfContents')}
+          aria-label={t('tableOfContents')}
         >
-          <List className="w-4 h-4 text-blue-400" />
+          <List className="w-4 h-4 text-blue-400" strokeWidth={1.75} />
           <span>{t('tableOfContents')}</span>
         </button>
       )}
@@ -1093,21 +1570,24 @@ export function Reader({
             initial={{ opacity: 0, x: -20 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: -20 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             className="fixed left-4 xl:left-8 top-28 w-72 max-h-[72vh] overflow-y-auto z-40 p-5 rounded-2xl paper-card shadow-2xl hidden md:block custom-scrollbar"
           >
             <div className="flex items-center justify-between pb-3 mb-3 border-b border-black/5 dark:border-white/5">
               <div className="flex items-center gap-2">
-                <List className="w-4 h-4 text-blue-400 shrink-0" />
+                <List className="w-4 h-4 text-blue-400 shrink-0" strokeWidth={1.75} />
                 <h3 className="font-serif font-bold text-xs uppercase tracking-wider">
                   {t('tableOfContents')}
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setShowTocSidebar(false)}
-                className="p-1 rounded-lg opacity-60 hover:opacity-100"
+                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center rounded-xl opacity-60 hover:opacity-100"
                 title={t('close')}
+                aria-label={t('close')}
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
 
@@ -1143,15 +1623,8 @@ export function Reader({
                     </button>
 
                     {/* H2 Subtitles indented underneath */}
-                    {section.h2s.length > 0 && (
-                      <div
-                        className={cn(
-                          'mt-1 ml-3 flex flex-col gap-1 border-l border-blue-500/50 pl-3 overflow-hidden transition-all duration-200',
-                          expandedTocSection === sIdx
-                            ? 'max-h-[20rem] opacity-100'
-                            : 'max-h-0 opacity-0',
-                        )}
-                      >
+                    {section.h2s.length > 0 && expandedTocSection === sIdx && (
+                      <div className="mt-1 ml-3 flex flex-col gap-1 border-l border-blue-500/50 pl-3 animate-in fade-in duration-200">
                         {section.h2s.map((h2, h2Idx) => (
                           <button
                             key={h2Idx}
@@ -1179,29 +1652,39 @@ export function Reader({
       {/* Mobile / Tablet Floating Index Drawer / Modal */}
       <AnimatePresence>
         {showTocSidebar && (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm md:hidden animate-fade-in">
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm md:hidden animate-in fade-in duration-200"
+            onClick={() => setShowTocSidebar(false)}
+          >
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('tableOfContents')}
+              onClick={(e) => e.stopPropagation()}
               initial={{ opacity: 0, y: 50 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 50 }}
-              className="bg-white dark:bg-[#1A1A1A] w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-6 shadow-2xl border border-black/10 dark:border-white/10 space-y-4 max-h-[80vh] flex flex-col"
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="bg-white dark:bg-[#1A1A1A] w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl border border-black/10 dark:border-white/10 space-y-4 max-h-[80vh] flex flex-col"
             >
               <div className="flex justify-between items-center pb-3 border-b border-black/5 dark:border-white/5 shrink-0">
-                <div className="flex items-center gap-2">
-                  <List className="w-5 h-5 text-blue-400" />
-                  <h3 className="font-serif font-bold text-base">
+                <div className="flex items-center gap-2 min-w-0">
+                  <List className="w-5 h-5 text-blue-400 shrink-0" strokeWidth={1.75} />
+                  <h3 className="font-serif font-bold text-base truncate">
                     {t('tableOfContents')}
                   </h3>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowTocSidebar(false)}
-                  className="p-1.5 rounded-full opacity-60 hover:opacity-100"
+                  aria-label={t('close')}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full opacity-65 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-200 shrink-0"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-5 h-5" strokeWidth={1.75} />
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto space-y-3 pr-1 custom-scrollbar">
+              <div className="flex-1 overflow-y-auto overscroll-contain space-y-3 pr-1 custom-scrollbar">
                 {structuredToc.length === 0 ? (
                   <p className="text-xs opacity-50 font-serif italic text-center py-10">
                     {t('noHeadings')}
@@ -1210,8 +1693,9 @@ export function Reader({
                   structuredToc.map((section, sIdx) => (
                     <div key={sIdx} className="space-y-2">
                       <button
+                        type="button"
                         onClick={() => handleTocClick(section.h1)}
-                        className="w-full text-left font-serif font-bold text-sm hover:text-blue-400 transition-colors flex items-start gap-2 py-1.5 px-3 rounded-xl bg-black/5 dark:bg-white/5"
+                        className="w-full min-h-[44px] text-left font-serif font-bold text-sm hover:text-blue-400 transition-colors flex items-center gap-2 py-2 px-3 rounded-xl bg-black/5 dark:bg-white/5"
                       >
                         <span className="flex-1">{section.h1.text}</span>
                         <span className="text-[10px] font-mono opacity-50 px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 shrink-0">
@@ -1224,8 +1708,9 @@ export function Reader({
                           {section.h2s.map((h2, h2Idx) => (
                             <button
                               key={h2Idx}
+                              type="button"
                               onClick={() => handleTocClick(h2)}
-                              className="block w-full text-left font-serif text-xs opacity-80 hover:opacity-100 hover:text-blue-400 transition-colors flex items-start gap-2 py-1 pr-2 rounded-lg break-words"
+                              className="w-full min-h-[44px] text-left font-serif text-xs opacity-80 hover:opacity-100 hover:text-blue-400 transition-colors flex items-center gap-2 py-1.5 pr-2 rounded-lg break-words"
                             >
                               <span className="flex-1">{h2.text}</span>
                               <span className="text-[9px] font-mono opacity-40 px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 shrink-0">
@@ -1243,11 +1728,14 @@ export function Reader({
           </div>
         )}
       </AnimatePresence>
-      {/* Sticky Progress Bar */}
-      <div className="fixed top-0 left-0 right-0 h-1.5 bg-[#1A1A1A]/10 dark:bg-white/10 z-50">
+      {/* Sticky Progress Bar (GPU-composited scaleX for zero layout shift) */}
+      <div
+        aria-hidden="true"
+        className="fixed top-0 left-0 right-0 h-1.5 bg-[#1A1A1A]/10 dark:bg-white/10 z-50 pointer-events-none"
+      >
         <div
-          className="h-full bg-[#1A1A1A] dark:bg-[#F5F5F0] transition-all duration-150 ease-out"
-          style={{ width: `${scrollProgress}%` }}
+          className="h-full w-full origin-left bg-[#1A1A1A] dark:bg-[#F5F5F0] transition-transform duration-200 ease-out will-change-transform"
+          style={{ transform: `scaleX(${scrollProgress / 100})` }}
         />
       </div>
 
@@ -1264,17 +1752,19 @@ export function Reader({
           </div>
           <div className="flex gap-2 w-full sm:w-auto justify-end">
             <button
+              type="button"
               onClick={() => {
                 setCurrentPage(0);
                 setPromptProgress(null);
               }}
-              className="text-xs uppercase tracking-wider px-4 py-2 opacity-60 hover:opacity-100 font-bold rounded-full paper-btn-light"
+              className="min-h-[44px] text-xs uppercase tracking-wider px-4 py-2 opacity-60 hover:opacity-100 font-bold rounded-full paper-btn-light"
             >
               {t('restartPage1')}
             </button>
             <button
+              type="button"
               onClick={() => setPromptProgress(null)}
-              className="px-5 py-2.5 rounded-full font-bold text-[10px] uppercase tracking-widest paper-btn-dark"
+              className="min-h-[44px] px-5 py-2.5 rounded-full font-bold text-[10px] uppercase tracking-widest paper-btn-dark"
             >
               {t('continueReading')}
             </button>
@@ -1282,13 +1772,19 @@ export function Reader({
         </div>
       )}
 
-      <div className="reader-layout grid grid-cols-1 gap-5 rounded-xl border border-white/10 bg-[#090a0d] p-3 sm:p-5 lg:grid-cols-[minmax(260px,0.78fr)_minmax(0,1.22fr)] lg:gap-8 lg:p-7">
+      <motion.div
+        initial={previewData ? false : { opacity: 0, y: 12, scale: 0.985 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+        className="reader-layout grid grid-cols-1 gap-5 rounded-xl border border-white/10 bg-[#090a0d] p-3 sm:p-5 lg:grid-cols-[minmax(260px,0.78fr)_minmax(0,1.22fr)] lg:gap-8 lg:p-7"
+      >
         <aside className="self-start lg:sticky lg:top-8">
           <div className="overflow-hidden rounded-lg border border-white/10 bg-[#101115]">
             <BookCoverImage
               src={story.coverImage}
               alt={story.title}
               title={story.title}
+              priority
               className="aspect-[2/3] max-h-[72vh] w-full object-cover"
             />
           </div>
@@ -1298,9 +1794,9 @@ export function Reader({
           {!previewData && (
             <Link
               to="/"
-              className="mb-6 inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest opacity-60 transition-opacity hover:opacity-100"
+              className="mb-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl px-1 text-[10px] font-bold uppercase tracking-widest opacity-60 transition-opacity hover:opacity-100 -ml-1"
             >
-              <ArrowLeft className="h-4 w-4" /> {t('backToLibrary')}
+              <ArrowLeft className="h-4 w-4 shrink-0" strokeWidth={1.75} /> {t('backToLibrary')}
             </Link>
           )}
           <header className="mb-10 text-center lg:text-left">
@@ -1315,12 +1811,12 @@ export function Reader({
                       ? `/profile/${story.authorUid}`
                       : `/user/${story.author}`
                   }
-                  className="text-xs sm:text-sm font-bold uppercase tracking-widest hover:underline hover:opacity-100 transition-opacity"
+                  className="inline-flex min-h-[44px] items-center text-xs sm:text-sm font-bold uppercase tracking-widest hover:underline hover:opacity-100 transition-opacity"
                 >
                   {t('by')} {story.author}
                 </Link>
                 <p className="text-[10px] font-bold uppercase tracking-widest flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5" />
+                  <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                   {Math.ceil(
                     (story.wordCount || story.totalPages * 250) / 250,
                   )}{' '}
@@ -1346,7 +1842,8 @@ export function Reader({
                 <select
                   value={currentPage}
                   onChange={(e) => setCurrentPage(parseInt(e.target.value, 10))}
-                  className="rounded-xl px-3 py-1 text-xs font-bold focus:outline-none cursor-pointer paper-card"
+                  aria-label={t('goTo')}
+                  className="min-h-[44px] rounded-xl px-3 py-1.5 text-xs font-bold focus:outline-none cursor-pointer paper-card"
                 >
                   {Array.from({ length: story.totalPages }, (_, i) => (
                     <option key={i} value={i}>
@@ -1367,7 +1864,7 @@ export function Reader({
           <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between p-2 rounded-2xl paper-card shadow-sm select-none gap-2 relative z-30">
             {/* Left: Reading stats / progress status badge */}
             <div className="flex items-center gap-2 px-3 py-1.5 opacity-80">
-              <FileText className="w-4 h-4 text-blue-400 shrink-0" />
+              <FileText className="w-4 h-4 text-blue-400 shrink-0" strokeWidth={1.75} />
               <span className="text-[10px] font-bold uppercase tracking-wider font-mono">
                 {t('pageOf', {
                   page: currentPage + 1,
@@ -1380,43 +1877,47 @@ export function Reader({
             <div className="flex items-center gap-1.5 justify-end w-full sm:w-auto">
               {/* Table of Contents Button */}
               <button
+                type="button"
                 onClick={() => {
                   setShowTocSidebar(!showTocSidebar);
                   setShowFormattingPanel(false);
                   setShowMoreMenu(false);
                 }}
                 className={cn(
-                  'w-11 h-11 flex items-center justify-center rounded-xl transition-all relative group shadow-sm border border-black/5 dark:border-white/5',
+                  'w-11 h-11 flex items-center justify-center rounded-xl transition-colors duration-200 relative group shadow-sm border border-black/5 dark:border-white/5',
                   showTocSidebar
                     ? 'paper-btn-dark font-extrabold'
                     : 'paper-btn-light opacity-80 hover:opacity-100',
                 )}
                 title={t('tableOfContents')}
                 aria-label={t('tableOfContents')}
+                aria-pressed={showTocSidebar}
               >
-                <List className="w-5 h-5" />
-                <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-[#1a1a1a] dark:bg-[#f5f5f0] text-white dark:text-[#1a1a1a] rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 shadow-md whitespace-nowrap z-50 font-sans">
+                <List className="w-5 h-5" strokeWidth={showTocSidebar ? 2.25 : 1.75} />
+                <span className="hidden sm:block absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-[#1a1a1a] dark:bg-[#f5f5f0] text-white dark:text-[#1a1a1a] rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 shadow-md whitespace-nowrap z-50 font-sans">
                   {t('tableOfContents')}
                 </span>
               </button>
 
               {/* Typography & Design Formatting Panel Button (AA) */}
               <button
+                type="button"
                 onClick={() => {
                   setShowFormattingPanel(!showFormattingPanel);
                   setShowMoreMenu(false);
                 }}
                 className={cn(
-                  'w-11 h-11 flex items-center justify-center rounded-xl transition-all relative group shadow-sm border border-black/5 dark:border-white/5',
+                  'w-11 h-11 flex items-center justify-center rounded-xl transition-colors duration-200 relative group shadow-sm border border-black/5 dark:border-white/5',
                   showFormattingPanel
                     ? 'paper-btn-dark font-extrabold'
                     : 'paper-btn-light opacity-80 hover:opacity-100',
                 )}
                 title={t('fontFamily')}
                 aria-label={t('fontFamily')}
+                aria-pressed={showFormattingPanel}
               >
-                <Type className="w-5 h-5" />
-                <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-[#1a1a1a] dark:bg-[#f5f5f0] text-white dark:text-[#1a1a1a] rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 shadow-md whitespace-nowrap z-50 font-sans">
+                <Type className="w-5 h-5" strokeWidth={showFormattingPanel ? 2.25 : 1.75} />
+                <span className="hidden sm:block absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-[#1a1a1a] dark:bg-[#f5f5f0] text-white dark:text-[#1a1a1a] rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 shadow-md whitespace-nowrap z-50 font-sans">
                   {t('fontFamily')}
                 </span>
               </button>
@@ -1424,24 +1925,29 @@ export function Reader({
               {/* Bookmarks & Private Notes Button */}
               {!previewData && (
                 <button
+                  type="button"
                   onClick={() => {
                     setShowNotesDrawer(true);
                     setShowFormattingPanel(false);
                     setShowMoreMenu(false);
                   }}
-                  className="w-11 h-11 flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-all relative group shadow-sm border border-black/5 dark:border-white/5 paper-btn-light opacity-80 hover:opacity-100"
+                  className="w-11 h-11 flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-200 relative group shadow-sm border border-black/5 dark:border-white/5 paper-btn-light opacity-80 hover:opacity-100"
                   title={t('bookmarks')}
                   aria-label={t('bookmarks')}
+                  aria-pressed={showNotesDrawer}
                 >
                   <div className="relative">
-                    <Bookmark className="w-5 h-5 text-blue-400" />
+                    <Bookmark
+                      className={cn('w-5 h-5 text-blue-400', notesList.length > 0 && 'fill-current')}
+                      strokeWidth={notesList.length > 0 ? 2.25 : 1.75}
+                    />
                     {notesList.length > 0 && (
                       <span className="absolute -top-1.5 -right-1.5 bg-blue-500 text-white font-mono text-[8px] font-bold w-4 h-4 rounded-full flex items-center justify-center border border-white dark:border-[#1A1A1A]">
                         {notesList.length}
                       </span>
                     )}
                   </div>
-                  <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-[#1a1a1a] dark:bg-[#f5f5f0] text-white dark:text-[#1a1a1a] rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 shadow-md whitespace-nowrap z-50 font-sans">
+                  <span className="hidden sm:block absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-[#1a1a1a] dark:bg-[#f5f5f0] text-white dark:text-[#1a1a1a] rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 shadow-md whitespace-nowrap z-50 font-sans">
                     {t('bookmarks')} ({notesList.length})
                   </span>
                 </button>
@@ -1451,28 +1957,30 @@ export function Reader({
               {!previewData && (
                 <div className="relative">
                   <button
+                    type="button"
                     onClick={() => {
                       setShowMoreMenu(!showMoreMenu);
                       setShowFormattingPanel(false);
                     }}
                     className={cn(
-                      'w-11 h-11 flex items-center justify-center rounded-xl transition-all relative group shadow-sm border border-black/5 dark:border-white/5',
+                      'w-11 h-11 flex items-center justify-center rounded-xl transition-colors duration-200 relative group shadow-sm border border-black/5 dark:border-white/5',
                       showMoreMenu
                         ? 'paper-btn-dark font-extrabold'
                         : 'paper-btn-light opacity-80 hover:opacity-100',
                     )}
                     title="Mais Opções"
                     aria-label="Mais opções"
+                    aria-expanded={showMoreMenu}
                   >
-                    <MoreHorizontal className="w-5 h-5" />
-                    <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-[#1a1a1a] dark:bg-[#f5f5f0] text-white dark:text-[#1a1a1a] rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 shadow-md whitespace-nowrap z-50 font-sans">
+                    <MoreHorizontal className="w-5 h-5" strokeWidth={showMoreMenu ? 2.25 : 1.75} />
+                    <span className="hidden sm:block absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-[#1a1a1a] dark:bg-[#f5f5f0] text-white dark:text-[#1a1a1a] rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-200 shadow-md whitespace-nowrap z-50 font-sans">
                       Mais Opções
                     </span>
                   </button>
 
-                  {/* Dropdown Menu */}
+                  {/* Dropdown Menu (inline when near top or preview mode) */}
                   <AnimatePresence>
-                    {showMoreMenu && (
+                    {showMoreMenu && (Boolean(previewData) || !hasPassedHeader) && (
                       <>
                         <div
                           className="fixed inset-0 z-40"
@@ -1482,122 +1990,10 @@ export function Reader({
                           initial={{ opacity: 0, y: 10, scale: 0.95 }}
                           animate={{ opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                          transition={{ duration: 0.15 }}
+                          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                           className="absolute right-0 mt-2 w-56 p-1.5 rounded-2xl paper-card shadow-2xl border border-black/10 dark:border-white/10 z-50 flex flex-col gap-1"
                         >
-                          {/* Offline Download Option */}
-                          <button
-                            onClick={async () => {
-                              setShowMoreMenu(false);
-                              if (!user) {
-                                window.dispatchEvent(
-                                  new CustomEvent('open-auth-modal', {
-                                    detail: { mode: 'login' },
-                                  }),
-                                );
-                                return;
-                              }
-                              if (!id || !story) return;
-                              if (isDownloaded) {
-                                await removeOfflineStory(id);
-                                setIsDownloaded(false);
-                              } else {
-                                setIsDownloading(true);
-                                const pagesMap: {
-                                  [pageIndex: number]: string;
-                                } = {};
-                                try {
-                                  const pSnap = await getDocs(
-                                    query(
-                                      collection(db, `stories/${id}/pages`),
-                                      orderBy('index', 'asc'),
-                                    ),
-                                  );
-                                  pSnap.docs.forEach((d) => {
-                                    const data = d.data();
-                                    pagesMap[data.index || 0] = cleanStoryHtml(
-                                      data.content || '',
-                                    );
-                                  });
-                                  await saveStoryOffline({
-                                    id,
-                                    title: story.title,
-                                    author: story.author,
-                                    coverImage: story.coverImage,
-                                    totalPages: story.totalPages,
-                                    wordCount: story.wordCount,
-                                    pages: pagesMap,
-                                    downloadedAt: new Date().toISOString(),
-                                  });
-                                  setIsDownloaded(true);
-                                } catch (e) {
-                                  console.error('Error saving offline:', e);
-                                } finally {
-                                  setIsDownloading(false);
-                                }
-                              }
-                            }}
-                            disabled={isDownloading}
-                            className={cn(
-                              'w-full px-3 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-3 text-left',
-                              isDownloaded
-                                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                : 'hover:bg-black/5 dark:hover:bg-white/5 opacity-85 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                            )}
-                          >
-                            <Download className="w-4 h-4 shrink-0 text-emerald-500" />
-                            <span className="truncate">
-                              {isDownloading
-                                ? '...'
-                                : isDownloaded
-                                  ? t('downloadedOffline')
-                                  : t('downloadForOffline')}
-                            </span>
-                          </button>
-
-                          {/* Add to Playlist Option */}
-                          <button
-                            onClick={() => {
-                              setShowMoreMenu(false);
-                              if (!user) {
-                                window.dispatchEvent(
-                                  new CustomEvent('open-auth-modal', {
-                                    detail: { mode: 'login' },
-                                  }),
-                                );
-                                return;
-                              }
-                              loadPlaylists();
-                              setShowPlaylistModal(true);
-                            }}
-                            className="w-full px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-black/5 dark:hover:bg-white/5 opacity-85 hover:opacity-100 transition-all flex items-center gap-3 text-left text-[#1A1A1A] dark:text-[#F5F5F0]"
-                          >
-                            <ListPlus className="w-4 h-4 text-blue-500 shrink-0" />
-                            <span>{t('addToPlaylist')}</span>
-                          </button>
-
-                          {/* Translation Toggle Option */}
-                          {language !== 'pt' && (
-                            <button
-                              onClick={() => {
-                                setShowMoreMenu(false);
-                                setIsTranslationEnabled(!isTranslationEnabled);
-                              }}
-                              className={cn(
-                                'w-full px-3 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-3 text-left',
-                                isTranslationEnabled
-                                  ? 'bg-violet-500/10 text-violet-700 dark:text-violet-300 font-extrabold'
-                                  : 'hover:bg-black/5 dark:hover:bg-white/5 opacity-85 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                              )}
-                            >
-                              <Languages className="w-4 h-4 shrink-0 text-violet-400" />
-                              <span className="truncate">
-                                {isTranslationEnabled
-                                  ? t('showOriginalText')
-                                  : t('translateStory')}
-                              </span>
-                            </button>
-                          )}
+                          {moreMenuContent}
                         </motion.div>
                       </>
                     )}
@@ -1607,240 +2003,26 @@ export function Reader({
             </div>
           </div>
 
-          {/* Collapsible Apple-style Formatting Panel (AA) */}
+          {/* Collapsible Apple-style Formatting Panel (AA) when near top or preview mode */}
           <AnimatePresence>
-            {showFormattingPanel && (
+            {showFormattingPanel && (Boolean(previewData) || !hasPassedHeader) && (
               <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.2 }}
-                className="mb-6 rounded-2xl p-4 sm:p-5 space-y-4 paper-card overflow-hidden shadow-md"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="mb-6 rounded-2xl p-4 sm:p-5 space-y-4 paper-card shadow-md"
               >
-                {/* 1. Font Family */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-black/5 dark:border-white/5">
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Type className="w-4 h-4 opacity-80 text-blue-400" />
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-70">
-                      {t('fontFamily')}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl w-full sm:w-auto paper-card">
-                    <button
-                      onClick={() => setFontFamily('serif')}
-                      className={cn(
-                        'flex-1 min-w-[80px] sm:flex-none px-3 py-1.5 rounded-lg text-xs font-serif font-bold transition-all text-center',
-                        fontFamily === 'serif'
-                          ? 'paper-btn-dark shadow-sm'
-                          : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                      )}
-                    >
-                      Serif
-                    </button>
-                    <button
-                      onClick={() => setFontFamily('sans')}
-                      className={cn(
-                        'flex-1 min-w-[80px] sm:flex-none px-3 py-1.5 rounded-lg text-xs font-sans font-bold transition-all text-center',
-                        fontFamily === 'sans'
-                          ? 'paper-btn-dark shadow-sm'
-                          : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                      )}
-                    >
-                      Sans
-                    </button>
-                    <button
-                      onClick={() => setFontFamily('opendyslexic')}
-                      className={cn(
-                        'flex-1 min-w-[100px] sm:flex-none px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all font-opendyslexic text-center truncate',
-                        fontFamily === 'opendyslexic'
-                          ? 'paper-btn-accent font-extrabold shadow-sm'
-                          : 'opacity-70 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                      )}
-                      title={t('openDyslexic')}
-                    >
-                      Dyslexic
-                    </button>
-                  </div>
-                </div>
-
-                {/* 2. Reading Theme */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-black/5 dark:border-white/5">
-                  <div className="flex items-center gap-2 shrink-0">
-                    {readerMode === 'dark' ? (
-                      <Moon className="w-4 h-4 opacity-60 text-indigo-400" />
-                    ) : (
-                      <Sun className="w-4 h-4 opacity-60 text-blue-500" />
-                    )}
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-70">
-                      {t('readingTheme')}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 p-1 rounded-xl w-full sm:w-auto paper-card">
-                    <button
-                      onClick={() => setReaderMode('light')}
-                      className={cn(
-                        'flex-1 min-w-[100px] sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5',
-                        readerMode === 'light'
-                          ? 'bg-blue-100 text-blue-900 border border-blue-200 shadow-sm'
-                          : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                      )}
-                    >
-                      <Sun className="w-3.5 h-3.5 text-blue-500 fill-blue-500/20" />
-                      <span>{t('lightTheme').split(' ')[0]}</span>
-                    </button>
-                    <button
-                      onClick={() => setReaderMode('dark')}
-                      className={cn(
-                        'flex-1 min-w-[100px] sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5',
-                        readerMode === 'dark'
-                          ? 'paper-btn-dark shadow-sm'
-                          : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                      )}
-                    >
-                      <Moon className="w-3.5 h-3.5 text-indigo-300 fill-indigo-300/20" />
-                      <span>{t('darkTheme').split(' ')[0]}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 3. Margins & Line Spacing */}
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 border-b border-black/5 dark:border-white/5 font-sans">
-                  {/* Margins */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 flex-1">
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-70">
-                      {t('marginSize')}
-                    </span>
-                    <div className="flex items-center gap-1 p-1 rounded-xl paper-card w-full sm:w-auto">
-                      {[
-                        { label: t('narrowMargin'), val: 'narrow' },
-                        { label: t('normalMargin'), val: 'normal' },
-                        { label: t('wideMargin'), val: 'wide' },
-                      ].map((m) => (
-                        <button
-                          key={m.val}
-                          onClick={() => setMarginSize(m.val as any)}
-                          className={cn(
-                            'flex-1 sm:flex-none px-3 py-1.5 text-xs font-bold rounded-lg transition-all',
-                            marginSize === m.val
-                              ? 'paper-btn-dark shadow-sm'
-                              : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                          )}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Line Spacing */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 flex-1 font-sans">
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-70">
-                      {t('lineSpacing')}
-                    </span>
-                    <div className="flex items-center gap-1 p-1 rounded-xl paper-card w-full sm:w-auto">
-                      {[
-                        { label: '1.4', val: 'compact' },
-                        { label: '1.8', val: 'relaxed' },
-                        { label: '2.2', val: 'loose' },
-                      ].map((ls) => (
-                        <button
-                          key={ls.val}
-                          onClick={() => setLineSpacing(ls.val as any)}
-                          className={cn(
-                            'flex-1 sm:flex-none px-3 py-1.5 text-xs font-bold rounded-lg transition-all',
-                            lineSpacing === ls.val
-                              ? 'paper-btn-dark shadow-sm'
-                              : 'opacity-60 hover:opacity-100 text-[#1A1A1A] dark:text-[#F5F5F0]',
-                          )}
-                        >
-                          {ls.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 4. Eye Comfort */}
-                <div className="flex flex-col md:flex-row items-center justify-between gap-3 font-sans">
-                  <div className="flex items-center gap-2.5 w-full md:w-auto min-w-0">
-                    <div
-                      className={cn(
-                        'p-2 rounded-xl transition-colors shrink-0 flex items-center justify-center',
-                        eyeComfortIntensity > 0
-                          ? 'bg-amber-400/20 text-amber-700 dark:text-amber-300'
-                          : 'bg-[#1A1A1A]/5 dark:bg-white/5 opacity-60',
-                      )}
-                    >
-                      <Eye className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-xs font-bold font-serif uppercase tracking-wider">
-                          {t('eyeComfort')}
-                        </h3>
-                        {eyeComfortIntensity > 0 && (
-                          <span className="text-[9px] bg-amber-400/25 text-amber-900 dark:text-amber-200 font-mono font-bold px-2 py-0.5 rounded-full">
-                            {eyeComfortIntensity}%
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto min-w-0">
-                    {/* Slider */}
-                    <div className="flex items-center gap-2.5 w-full sm:flex-1 sm:min-w-[180px] px-3 py-1.5 rounded-xl paper-card">
-                      <Sun className="w-3.5 h-3.5 opacity-60 shrink-0 text-amber-500" />
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="5"
-                        value={eyeComfortIntensity}
-                        onChange={(e) =>
-                          setEyeComfortIntensity(Number(e.target.value))
-                        }
-                        className="w-full h-1.5 bg-[#1A1A1A]/10 dark:bg-white/20 rounded-lg appearance-none cursor-pointer accent-amber-500"
-                        title={t('filterIntensity')}
-                        aria-label={t('filterIntensity')}
-                      />
-                      <span className="text-[10px] font-mono font-bold w-9 text-right shrink-0">
-                        {eyeComfortIntensity}%
-                      </span>
-                    </div>
-
-                    {/* Quick Presets */}
-                    <div className="flex items-center gap-1 w-full sm:w-auto justify-start sm:justify-end">
-                      {[
-                        { label: t('off'), val: 0 },
-                        { label: '25%', val: 25 },
-                        { label: '50%', val: 50 },
-                        { label: '75%', val: 75 },
-                      ].map((preset) => (
-                        <button
-                          key={preset.val}
-                          onClick={() => setEyeComfortIntensity(preset.val)}
-                          className={cn(
-                            'text-[9px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-all',
-                            eyeComfortIntensity === preset.val
-                              ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/40 font-extrabold shadow-sm'
-                              : 'opacity-70 hover:opacity-100 paper-btn-light text-[#1A1A1A] dark:text-[#F5F5F0]',
-                          )}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                {formattingPanelContent}
               </motion.div>
             )}
           </AnimatePresence>
 
           {/* Reader Page Frame */}
           <div
+            onClick={handleReadingSurfaceClick}
             className={cn(
-              'relative min-h-[50vh] p-6 sm:p-10 rounded-2xl transition-all overflow-hidden w-full break-words shadow-lg border border-black/5',
+              'relative min-h-[50vh] px-5 py-6 sm:p-10 rounded-2xl transition-colors overflow-hidden w-full break-words shadow-lg border border-black/5',
               readerMode === 'dark'
                 ? 'bg-transparent text-[#F5F5F0]'
                 : 'rounded-2xl bg-[#FDFCF9] text-[#1A1A1A] shadow-lg border border-black/5',
@@ -1857,7 +2039,7 @@ export function Reader({
                 )}
               >
                 <div className="flex items-center gap-2">
-                  <Languages className="w-4 h-4 text-violet-400 shrink-0" />
+                  <Languages className="w-4 h-4 text-violet-400 shrink-0" strokeWidth={1.75} />
                   <span>
                     {t('storyTranslationActive', {
                       lang: language.toUpperCase(),
@@ -1865,15 +2047,15 @@ export function Reader({
                   </span>
                 </div>
                 {isTranslating ? (
-                  <span className="opacity-80 animate-pulse flex items-center gap-1.5 font-mono text-violet-600 dark:text-violet-300">
-                    <span className="w-2 h-2 rounded-full bg-violet-500 animate-ping inline-block" />
+                  <span className="opacity-85 flex items-center gap-1.5 font-mono text-violet-600 dark:text-violet-300">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
                     {t('translatingStoryPage')}
                   </span>
                 ) : translationIncomplete ? (
                   <button
                     type="button"
                     onClick={() => setTranslationRetryKey((k) => k + 1)}
-                    className="rounded-lg border border-current px-2.5 py-1 text-[10px] font-bold normal-case tracking-normal hover:bg-violet-500/10 transition-colors"
+                    className="min-h-[36px] rounded-lg border border-current px-2.5 py-1 text-[10px] font-bold normal-case tracking-normal hover:bg-violet-500/10 transition-colors"
                   >
                     {t('translationPartialRetry')}
                   </button>
@@ -1895,26 +2077,20 @@ export function Reader({
                 }}
               />
             )}
-            <AnimatePresence mode="wait">
-              {loadingPage ? (
-                <motion.div
-                  key="loading"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="flex justify-center py-20"
-                >
-                  <div className="animate-pulse text-sm font-serif opacity-50">
-                    {t('loadingPage')}
-                  </div>
-                </motion.div>
-              ) : (
+            {loadingPage ? (
+              <div className="flex justify-center py-20">
+                <div className="text-sm font-serif opacity-60">
+                  {t('loadingPage')}
+                </div>
+              </div>
+            ) : (
+              <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                   key={currentPage}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                   ref={containerRef}
                   className="w-full"
                 >
@@ -1923,20 +2099,22 @@ export function Reader({
                     readerMode={readerMode}
                     fontFamily={fontFamily}
                     lineSpacing={lineSpacing}
+                    marginSize={marginSize}
                   />
                 </motion.div>
-              )}
-            </AnimatePresence>
+              </AnimatePresence>
+            )}
           </div>
 
           {/* Reader Controls */}
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-between border-t border-[#1A1A1A]/10 dark:border-white/10 pt-6 gap-4">
             <button
+              type="button"
               onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
               disabled={!hasPrev}
-              className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 sm:px-6 py-3 rounded-full font-bold text-[10px] uppercase tracking-widest disabled:opacity-30 disabled:cursor-not-allowed paper-btn-light"
+              className="w-full sm:w-auto min-h-[44px] flex items-center justify-center gap-2 px-5 sm:px-6 py-3 rounded-full font-bold text-[10px] uppercase tracking-widest disabled:opacity-30 disabled:cursor-not-allowed paper-btn-light"
             >
-              <ChevronLeft className="w-4 h-4" /> {t('previous')}
+              <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={1.75} /> {t('previous')}
             </button>
 
             {(() => {
@@ -1955,7 +2133,8 @@ export function Reader({
                     onChange={(e) =>
                       setCurrentPage(parseInt(e.target.value, 10))
                     }
-                    className="rounded-xl px-3 py-1.5 text-xs font-bold font-mono focus:outline-none paper-card cursor-pointer"
+                    aria-label={t('goTo')}
+                    className="min-h-[44px] rounded-xl px-3 py-1.5 text-xs font-bold font-mono focus:outline-none paper-card cursor-pointer"
                   >
                     {Array.from({ length: story.totalPages }, (_, i) => (
                       <option key={i} value={i}>
@@ -1971,23 +2150,24 @@ export function Reader({
             })()}
 
             <button
+              type="button"
               onClick={() =>
                 setCurrentPage((p) => Math.min(story.totalPages - 1, p + 1))
               }
               disabled={!hasNext}
-              className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 sm:px-6 py-3 rounded-full font-bold text-[10px] uppercase tracking-widest disabled:opacity-30 disabled:cursor-not-allowed paper-btn-dark"
+              className="w-full sm:w-auto min-h-[44px] flex items-center justify-center gap-2 px-5 sm:px-6 py-3 rounded-full font-bold text-[10px] uppercase tracking-widest disabled:opacity-30 disabled:cursor-not-allowed paper-btn-dark"
             >
-              {t('next')} <ChevronRight className="w-4 h-4" />
+              {t('next')} <ChevronRight className="w-4 h-4 shrink-0" strokeWidth={1.75} />
             </button>
           </div>
         </div>
-      </div>
+      </motion.div>
 
       {/* APPROVED COMMENTS SECTION */}
       {!previewData && approvedComments.length > 0 && (
         <div className="mt-16 pt-12 border-t border-[#1A1A1A]/10 dark:border-white/10 space-y-6">
           <div className="flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 opacity-60" />
+            <MessageSquare className="w-4 h-4 opacity-60" strokeWidth={1.75} />
             <h3 className="font-serif font-bold text-xl">
               {t('approvedComments')}
             </h3>
@@ -1999,7 +2179,7 @@ export function Reader({
                 <div className="flex justify-between items-center">
                   <div className="flex items-center gap-2">
                     <div className="w-7 h-7 bg-[#1A1A1A]/10 dark:bg-white/10 rounded-full flex items-center justify-center font-bold text-xs">
-                      <UserIcon className="w-3.5 h-3.5 opacity-60" />
+                      <UserIcon className="w-3.5 h-3.5 opacity-60" strokeWidth={1.75} />
                     </div>
                     <span className="font-bold text-xs">{c.userName}</span>
                   </div>
@@ -2013,6 +2193,7 @@ export function Reader({
                             ? 'fill-blue-400 text-blue-400'
                             : 'opacity-20',
                         )}
+                        strokeWidth={i < c.rating ? 2.25 : 1.75}
                       />
                     ))}
                   </div>
@@ -2031,8 +2212,9 @@ export function Reader({
       {/* RATING & COMMENT FORM AT THE END */}
       {!previewData && !hasNext && (
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
+          initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           className="mt-16 border-t border-[#1A1A1A]/10 dark:border-white/10 pt-12"
         >
           {/* Supporters and Contributors Area */}
@@ -2049,7 +2231,7 @@ export function Reader({
             return (
               <div className="mb-12 max-w-lg mx-auto text-center p-6 sm:p-8 rounded-2xl bg-violet-500/5 border border-violet-500/10 space-y-4">
                 <div className="flex items-center justify-center gap-2">
-                  <Heart className="w-5 h-5 text-violet-400 fill-violet-400/20 animate-pulse" />
+                  <Heart className="w-5 h-5 text-violet-400" strokeWidth={1.75} />
                   <h3 className="font-serif font-bold text-lg sm:text-xl text-[#1A1A1A] dark:text-white">
                     {t('storySupporters')}
                   </h3>
@@ -2082,7 +2264,7 @@ export function Reader({
 
           {submitted ? (
             <div className="rounded-2xl p-8 text-center space-y-3 paper-card">
-              <CheckCircle className="w-10 h-10 mx-auto text-emerald-500 mb-2" />
+              <CheckCircle className="w-10 h-10 mx-auto text-emerald-500 mb-2" strokeWidth={1.75} />
               <p className="font-bold uppercase tracking-widest text-xs">
                 {t('reviewSent')}
               </p>
@@ -2099,22 +2281,25 @@ export function Reader({
                 <label className="block text-[10px] font-bold uppercase tracking-widest opacity-60 mb-4">
                   {t('yourRating')}
                 </label>
-                <div className="flex justify-center gap-2">
+                <div className="flex justify-center gap-1 sm:gap-2">
                   {[1, 2, 3, 4, 5].map((star) => (
                     <button
                       key={star}
                       type="button"
                       onClick={() => setRating(star)}
-                      className="focus:outline-none transition-transform hover:scale-125"
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-transform hover:scale-110"
                       title={`${star} / 5`}
+                      aria-label={`${star} / 5`}
+                      aria-pressed={rating >= star}
                     >
                       <Star
                         className={cn(
-                          'w-8 h-8',
+                          'w-7 h-7 sm:w-8 sm:h-8',
                           rating >= star
                             ? 'fill-blue-400 text-blue-400'
                             : 'text-black/20 dark:text-white/20',
                         )}
+                        strokeWidth={rating >= star ? 2.25 : 1.75}
                       />
                     </button>
                   ))}
@@ -2123,7 +2308,7 @@ export function Reader({
 
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-widest opacity-60 mb-2 flex items-center gap-1.5">
-                  <MessageSquare className="w-3.5 h-3.5" /> {t('commentLabel')}
+                  <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.75} /> {t('commentLabel')}
                 </label>
                 <textarea
                   value={comment || ''}
@@ -2140,7 +2325,7 @@ export function Reader({
               <button
                 type="submit"
                 disabled={rating === 0 || isSubmitting}
-                className="w-full py-4 rounded-full font-bold text-[10px] uppercase tracking-widest disabled:opacity-50 paper-btn-dark"
+                className="w-full min-h-[44px] py-4 rounded-full font-bold text-[10px] uppercase tracking-widest disabled:opacity-50 paper-btn-dark"
               >
                 {isSubmitting ? t('sending') : t('submitReview')}
               </button>
@@ -2149,38 +2334,225 @@ export function Reader({
         </motion.div>
       )}
 
+      {/* Floating Immersive Reader Chrome (disappears on scroll down, returns on scroll up, tap or chapter end) */}
+      {!previewData && hasPassedHeader && (
+        <div className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-40 flex flex-col items-center pointer-events-none">
+          <AnimatePresence>
+            {showFormattingPanel && (
+              <>
+                <div
+                  className="fixed inset-0 z-30 pointer-events-auto"
+                  onClick={() => setShowFormattingPanel(false)}
+                />
+                <motion.div
+                  initial={{ opacity: 0, y: 12, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 12, scale: 0.97 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="relative z-40 mb-2.5 w-full max-w-xl max-h-[65dvh] overflow-y-auto overscroll-contain rounded-2xl p-4 sm:p-5 space-y-4 paper-card shadow-2xl border border-black/10 dark:border-white/10 pointer-events-auto custom-scrollbar"
+                >
+                  {formattingPanelContent}
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>
+
+          <motion.nav
+            aria-label={t('pageOf', {
+              page: currentPage + 1,
+              total: story.totalPages,
+            })}
+            initial={{ opacity: 0, y: 18, scale: 0.94 }}
+            animate={
+              effectiveChromeVisible
+                ? { opacity: 1, y: 0, scale: 1 }
+                : { opacity: 0, y: 18, scale: 0.94 }
+            }
+            transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+            style={{ pointerEvents: effectiveChromeVisible ? 'auto' : 'none' }}
+            className="relative z-40 flex items-center justify-between gap-1 px-2 py-1.5 rounded-full paper-card shadow-2xl border border-black/10 dark:border-white/10 max-w-sm w-full select-none"
+          >
+            <Link
+              to="/"
+              aria-label={t('backToLibrary')}
+              title={t('backToLibrary')}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full paper-btn-light opacity-85 hover:opacity-100"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowTocSidebar(!showTocSidebar);
+                setShowFormattingPanel(false);
+                setShowMoreMenu(false);
+              }}
+              aria-label={t('tableOfContents')}
+              title={t('tableOfContents')}
+              aria-pressed={showTocSidebar}
+              className={cn(
+                'min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors duration-200',
+                showTocSidebar
+                  ? 'paper-btn-dark'
+                  : 'paper-btn-light opacity-85 hover:opacity-100',
+              )}
+            >
+              <List
+                className="w-4 h-4 shrink-0"
+                strokeWidth={showTocSidebar ? 2.25 : 1.75}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowFormattingPanel(!showFormattingPanel);
+                setShowMoreMenu(false);
+              }}
+              aria-label={t('fontFamily')}
+              title={t('fontFamily')}
+              aria-pressed={showFormattingPanel}
+              className={cn(
+                'min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors duration-200',
+                showFormattingPanel
+                  ? 'paper-btn-dark'
+                  : 'paper-btn-light opacity-85 hover:opacity-100',
+              )}
+            >
+              <Type
+                className="w-4 h-4 shrink-0"
+                strokeWidth={showFormattingPanel ? 2.25 : 1.75}
+              />
+            </button>
+
+            <span className="px-2 text-[10px] font-bold font-mono tabular-nums opacity-75 whitespace-nowrap">
+              {currentPage + 1}/{story.totalPages}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotesDrawer(true);
+                setShowFormattingPanel(false);
+                setShowMoreMenu(false);
+              }}
+              aria-label={t('bookmarks')}
+              title={t('bookmarks')}
+              aria-pressed={showNotesDrawer}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full paper-btn-light opacity-85 hover:opacity-100 relative"
+            >
+              <Bookmark
+                className={cn(
+                  'w-4 h-4 text-blue-400 shrink-0',
+                  notesList.length > 0 && 'fill-current',
+                )}
+                strokeWidth={notesList.length > 0 ? 2.25 : 1.75}
+              />
+              {notesList.length > 0 && (
+                <span className="absolute top-1.5 right-1.5 bg-blue-500 text-white font-mono text-[8px] font-bold w-3.5 h-3.5 rounded-full flex items-center justify-center border border-white dark:border-[#1A1A1A]">
+                  {notesList.length}
+                </span>
+              )}
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(!showMoreMenu);
+                  setShowFormattingPanel(false);
+                }}
+                aria-label="Mais opções"
+                title="Mais Opções"
+                aria-expanded={showMoreMenu}
+                className={cn(
+                  'min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors duration-200',
+                  showMoreMenu
+                    ? 'paper-btn-dark'
+                    : 'paper-btn-light opacity-85 hover:opacity-100',
+                )}
+              >
+                <MoreHorizontal
+                  className="w-4 h-4 shrink-0"
+                  strokeWidth={showMoreMenu ? 2.25 : 1.75}
+                />
+              </button>
+
+              <AnimatePresence>
+                {showMoreMenu && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setShowMoreMenu(false)}
+                    />
+                    <motion.div
+                      initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                      className="absolute right-0 bottom-full mb-2.5 w-56 p-1.5 rounded-2xl paper-card shadow-2xl border border-black/10 dark:border-white/10 z-50 flex flex-col gap-1"
+                    >
+                      {moreMenuContent}
+                    </motion.div>
+                  </>
+                )}
+              </AnimatePresence>
+            </div>
+          </motion.nav>
+        </div>
+      )}
+
       {/* Scroll to Top Floating Button */}
       <AnimatePresence>
         {showScrollTop && (
           <motion.button
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
+            type="button"
+            initial={{ opacity: 0, scale: 0.85 }}
+            animate={{
+              opacity: 1,
+              scale: 1,
+              y: !previewData && hasPassedHeader && effectiveChromeVisible ? -64 : 0,
+            }}
+            exit={{ opacity: 0, scale: 0.85 }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
             onClick={scrollToTop}
-            className="fixed bottom-6 right-6 p-3.5 rounded-full z-50 flex items-center justify-center paper-btn-dark shadow-2xl transition-all"
+            className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-4 sm:right-6 min-w-[48px] min-h-[48px] p-3.5 rounded-full z-40 flex items-center justify-center paper-btn-dark shadow-2xl"
             title="Voltar ao topo"
+            aria-label="Voltar ao topo"
           >
-            <ArrowUp className="w-5 h-5" />
+            <ArrowUp className="w-5 h-5" strokeWidth={1.75} />
           </motion.button>
         )}
       </AnimatePresence>
 
       {/* Bookmarks & Private Notes Drawer Modal */}
       {!previewData && showNotesDrawer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="bg-white dark:bg-[#1A1A1A] w-full max-w-lg rounded-2xl p-6 shadow-2xl border border-black/10 dark:border-white/10 space-y-4 max-h-[85vh] flex flex-col">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => setShowNotesDrawer(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('bookmarks')}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#1A1A1A] w-full max-w-lg rounded-2xl p-5 sm:p-6 shadow-2xl border border-black/10 dark:border-white/10 space-y-4 max-h-[85dvh] flex flex-col"
+          >
             <div className="flex justify-between items-center pb-3 border-b border-black/5 dark:border-white/5 shrink-0">
-              <div className="flex items-center gap-2">
-                <Bookmark className="w-5 h-5 text-blue-400" />
-                <h3 className="font-serif font-bold text-lg">
+              <div className="flex items-center gap-2 min-w-0">
+                <Bookmark className="w-5 h-5 text-blue-400 shrink-0" strokeWidth={1.75} />
+                <h3 className="font-serif font-bold text-lg truncate">
                   {t('bookmarks')}
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setShowNotesDrawer(false)}
-                className="text-xs uppercase font-bold tracking-widest opacity-60 hover:opacity-100"
+                aria-label={t('close')}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full opacity-65 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-200 shrink-0"
               >
-                {t('close')}
+                <X className="w-5 h-5" strokeWidth={1.75} />
               </button>
             </div>
 
@@ -2195,9 +2567,10 @@ export function Reader({
                   value={newNoteInput || ''}
                   onChange={(e) => setNewNoteInput(e.target.value)}
                   placeholder="Anotação ou citação privada..."
-                  className="flex-1 p-2.5 text-xs bg-[#F5F5F0] dark:bg-[#0A0A0A] border border-black/10 dark:border-white/10 rounded-xl focus:outline-none"
+                  className="flex-1 min-h-[44px] p-2.5 text-xs bg-[#F5F5F0] dark:bg-[#0A0A0A] border border-black/10 dark:border-white/10 rounded-xl focus:outline-none"
                 />
                 <button
+                  type="button"
                   onClick={() => {
                     if (!id) return;
                     saveBookmarkNote({
@@ -2210,7 +2583,7 @@ export function Reader({
                     setNewNoteInput('');
                     setNotesList(getBookmarksAndNotes(id));
                   }}
-                  className="bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-widest shrink-0"
+                  className="min-h-[44px] bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-widest shrink-0"
                 >
                   {t('save')}
                 </button>
@@ -2218,7 +2591,7 @@ export function Reader({
             </div>
 
             {/* Notes List */}
-            <div className="flex-1 overflow-y-auto space-y-3 pt-2 pr-1 custom-scrollbar">
+            <div className="flex-1 overflow-y-auto overscroll-contain space-y-3 pt-2 pr-1 custom-scrollbar">
               {notesList.length === 0 ? (
                 <div className="text-center py-10 opacity-50 font-serif text-xs">
                   {t('noNotesFound')}
@@ -2244,18 +2617,20 @@ export function Reader({
                     )}
                     <div className="flex justify-end gap-2 pt-1">
                       <button
+                        type="button"
                         onClick={() => setCurrentPage(n.pageIndex)}
-                        className="text-[9px] bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold uppercase tracking-wider px-2 py-1 rounded-md"
+                        className="min-h-[40px] text-[9px] bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold uppercase tracking-wider px-3 py-1.5 rounded-lg"
                       >
                         {t('goToPage')}
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           if (!id) return;
                           deleteBookmarkNote(id, n.id);
                           setNotesList(getBookmarksAndNotes(id));
                         }}
-                        className="text-[9px] text-red-500 font-bold uppercase tracking-wider px-2 py-1 rounded-md hover:bg-red-500/10"
+                        className="min-h-[40px] text-[9px] text-red-500 font-bold uppercase tracking-wider px-3 py-1.5 rounded-lg hover:bg-red-500/10"
                       >
                         Excluir
                       </button>
@@ -2269,28 +2644,39 @@ export function Reader({
       )}
       {/* Playlist Selector Modal */}
       {!previewData && showPlaylistModal && id && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white dark:bg-[#1A1A1A] w-full max-w-md rounded-2xl p-6 shadow-2xl border border-black/10 dark:border-white/10 space-y-4">
-            <div className="flex justify-between items-center pb-2 border-b border-black/5 dark:border-white/5">
-              <div>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => setShowPlaylistModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('addToPlaylist')}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#1A1A1A] w-full max-w-md rounded-2xl p-5 sm:p-6 shadow-2xl border border-black/10 dark:border-white/10 space-y-4 max-h-[85dvh] flex flex-col"
+          >
+            <div className="flex justify-between items-center gap-3 pb-2 border-b border-black/5 dark:border-white/5 shrink-0">
+              <div className="min-w-0">
                 <h3 className="font-serif font-bold text-lg flex items-center gap-2">
-                  <ListPlus className="w-5 h-5 text-blue-500" />
-                  <span>{t('addToPlaylist')}</span>
+                  <ListPlus className="w-5 h-5 text-blue-500 shrink-0" strokeWidth={1.75} />
+                  <span className="truncate">{t('addToPlaylist')}</span>
                 </h3>
                 <p className="text-[11px] opacity-60 truncate max-w-[280px]">
                   {story?.title || t('storyTableHead')}
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setShowPlaylistModal(false)}
-                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5"
+                aria-label={t('close')}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full opacity-65 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-200 shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" strokeWidth={1.75} />
               </button>
             </div>
 
             {/* List of Playlists */}
-            <div className="max-h-60 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+            <div className="max-h-60 overflow-y-auto overscroll-contain space-y-2 pr-1 custom-scrollbar">
               {playlists.length === 0 ? (
                 <p className="text-xs opacity-60 italic text-center py-4">
                   {t('emptyPlaylist')}
@@ -2301,7 +2687,7 @@ export function Reader({
                   return (
                     <div
                       key={pl.id}
-                      className="p-3 bg-[#F5F5F0] dark:bg-[#0A0A0A] rounded-xl flex items-center justify-between border border-black/5 dark:border-white/5"
+                      className="p-3 bg-[#F5F5F0] dark:bg-[#0A0A0A] rounded-xl flex items-center justify-between border border-black/5 dark:border-white/5 gap-2"
                     >
                       <div className="min-w-0 flex-1 pr-2">
                         <h4 className="font-serif font-bold text-xs truncate">
@@ -2312,6 +2698,7 @@ export function Reader({
                         </p>
                       </div>
                       <button
+                        type="button"
                         onClick={async () => {
                           const updated = await toggleStoryInPlaylist(pl, id);
                           setPlaylists((prev) =>
@@ -2321,7 +2708,7 @@ export function Reader({
                           );
                         }}
                         className={cn(
-                          'px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-1 shrink-0',
+                          'min-h-[40px] px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 flex items-center gap-1 shrink-0',
                           inPlaylist
                             ? 'bg-emerald-500 text-white shadow-sm'
                             : 'bg-black/10 dark:bg-white/10 hover:bg-black/20 text-black dark:text-white',
@@ -2329,12 +2716,12 @@ export function Reader({
                       >
                         {inPlaylist ? (
                           <>
-                            <Check className="w-3 h-3" />
+                            <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                             <span>{t('remove')}</span>
                           </>
                         ) : (
                           <>
-                            <Plus className="w-3 h-3" />
+                            <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                             <span>{t('add')}</span>
                           </>
                         )}
@@ -2346,7 +2733,7 @@ export function Reader({
             </div>
 
             {/* Inline Quick Create Playlist */}
-            <div className="pt-2 border-t border-black/5 dark:border-white/5 space-y-2">
+            <div className="pt-2 border-t border-black/5 dark:border-white/5 space-y-2 shrink-0">
               <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60">
                 {t('createPlaylist')}
               </label>
@@ -2356,9 +2743,10 @@ export function Reader({
                   value={newPlaylistTitle || ''}
                   onChange={(e) => setNewPlaylistTitle(e.target.value)}
                   placeholder="Nome da nova playlist..."
-                  className="flex-1 p-2 text-xs bg-[#F5F5F0] dark:bg-[#0A0A0A] border border-black/10 dark:border-white/10 rounded-xl focus:outline-none"
+                  className="flex-1 min-h-[44px] p-2.5 text-xs bg-[#F5F5F0] dark:bg-[#0A0A0A] border border-black/10 dark:border-white/10 rounded-xl focus:outline-none"
                 />
                 <button
+                  type="button"
                   onClick={async () => {
                     if (!newPlaylistTitle.trim()) return;
                     const newPl: ReadingList = {
@@ -2392,17 +2780,18 @@ export function Reader({
                     setNewPlaylistTitle('');
                     await loadPlaylists();
                   }}
-                  className="bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider shrink-0"
+                  className="min-h-[44px] bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-3.5 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider shrink-0"
                 >
                   Criar & Incluir
                 </button>
               </div>
             </div>
 
-            <div className="flex justify-end pt-2">
+            <div className="flex justify-end pt-2 shrink-0">
               <button
+                type="button"
                 onClick={() => setShowPlaylistModal(false)}
-                className="bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-5 py-2 rounded-full text-xs font-bold uppercase tracking-widest"
+                className="min-h-[44px] bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-5 py-2 rounded-full text-xs font-bold uppercase tracking-widest"
               >
                 Concluído
               </button>

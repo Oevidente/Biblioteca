@@ -3,10 +3,33 @@
  * O escopo é a pasta onde este arquivo fica (no GitHub Pages: /Biblioteca/).
  * Para forçar todo mundo a baixar tudo de novo, troque o número em CACHE_NAME.
  */
-const CACHE_NAME = 'inkora-v1';
+const CACHE_NAME = 'inkora-v2';
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
+const PRECACHE_URLS = [
+  'manifest.webmanifest?v=2',
+  'icons/icon-192-v2.png',
+  'icons/icon-512-v2.png',
+  'icons/maskable-512-v2.png',
+  'icons/apple-touch-icon-v2.png',
+  'favicon.png?v=2',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      await Promise.allSettled(
+        PRECACHE_URLS.map(async (relPath) => {
+          const url = new URL(relPath, self.registration.scope).href;
+          const response = await fetch(url, { cache: 'reload' });
+          if (response && response.ok) {
+            await cache.put(url, response.clone());
+          }
+        }),
+      );
+      await self.skipWaiting();
+    })(),
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -53,19 +76,21 @@ async function cacheFirst(request) {
   return response;
 }
 
-// Ícones, manifest e favicon: mostra o guardado e atualiza em segundo plano.
-async function staleWhileRevalidate(request) {
+// Ícones, manifest e favicon: tenta a rede primeiro para que trocas de logo apareçam logo;
+// sem internet, usa a última versão guardada.
+async function networkFirstAsset(request) {
   const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(request);
-  const network = fetch(request)
-    .then((response) => {
-      if (response && response.ok) {
-        cache.put(request, response.clone());
-      }
-      return response;
-    })
-    .catch(() => null);
-  return cached || (await network) || Response.error();
+  try {
+    const response = await fetch(request);
+    if (response && response.ok) {
+      cache.put(request, response.clone());
+    }
+    return response;
+  } catch (error) {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    throw error;
+  }
 }
 
 self.addEventListener('fetch', (event) => {
@@ -88,6 +113,6 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (/\/(?:icons\/|manifest\.webmanifest$|favicon\.png$)/.test(url.pathname)) {
-    event.respondWith(staleWhileRevalidate(request));
+    event.respondWith(networkFirstAsset(request));
   }
 });

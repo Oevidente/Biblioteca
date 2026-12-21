@@ -1,5 +1,5 @@
-import { useState, useEffect, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth, ADMIN_EMAIL } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { fileToDataUrl, formatCoverUrl } from '../utils/imageUtils';
@@ -19,9 +19,7 @@ import {
   X,
   Search,
   BookOpen,
-  Check,
   EyeOff,
-  AlertCircle,
   CheckCircle,
   XCircle,
   Heart,
@@ -29,7 +27,6 @@ import {
   Sparkles,
   Layers,
   Send,
-  Eye,
   RotateCcw,
   BarChart2,
   TrendingUp,
@@ -46,9 +43,6 @@ import {
   auth,
   provider,
   signInWithPopup,
-  onAuthStateChanged,
-  signOut,
-  User,
   query,
   orderBy,
   getDocs,
@@ -58,7 +52,6 @@ import {
   deleteDoc,
   collectionGroup,
 } from '../lib/firebase';
-import mammoth from 'mammoth';
 import { generateTagsLocal } from '../lib/tagger';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -110,6 +103,9 @@ interface StoryItem {
   authorUid?: string;
   isDraft?: boolean;
   supporters?: string[] | string;
+  rating?: number;
+  ratingsCount?: number;
+  criteriaBreakdown?: any;
 }
 
 function withTimeout<T>(
@@ -225,6 +221,42 @@ export function Admin() {
   const [selectedStoryId, setSelectedStoryId] = useState<string>('all');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
 
+  const hasOpenModal = Boolean(
+    storyToDelete || storyToRevert || commentToDeleteText || commentToDeleteAll,
+  );
+
+  useEffect(() => {
+    if (!hasOpenModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (commentToDeleteAll && !commentActionLoading) {
+        setCommentToDeleteAll(null);
+      } else if (commentToDeleteText && !commentActionLoading) {
+        setCommentToDeleteText(null);
+      } else if (storyToRevert && revertingStoryId !== storyToRevert.id) {
+        setStoryToRevert(null);
+      } else if (storyToDelete && deletingStoryId !== storyToDelete.id) {
+        setStoryToDelete(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [
+    hasOpenModal,
+    commentToDeleteAll,
+    commentToDeleteText,
+    commentActionLoading,
+    storyToRevert,
+    revertingStoryId,
+    storyToDelete,
+    deletingStoryId,
+  ]);
+
   const loadStoriesList = async () => {
     setLoadingStories(true);
     setManageMsg(null);
@@ -248,6 +280,9 @@ export function Admin() {
           authorUid: data.authorUid,
           isDraft: data.isDraft || false,
           supporters: data.supporters || [],
+          rating: data.rating || 0,
+          ratingsCount: data.ratingsCount || 0,
+          criteriaBreakdown: data.criteriaBreakdown,
         });
       });
       setStoriesList(loaded);
@@ -293,13 +328,19 @@ export function Admin() {
   const loadAnalytics = async () => {
     setLoadingAnalytics(true);
     try {
-      const snap = await getDocs(collection(db, 'stories'));
-      const loadedStories: any[] = [];
-      snap.forEach((d) => {
-        const data = d.data();
-        if (!isAdmin && data.authorUid !== user?.uid) return;
-        loadedStories.push({ id: d.id, ...data });
-      });
+      let loadedStories: any[] = [];
+      if (storiesList.length > 0) {
+        loadedStories = isAdmin
+          ? storiesList
+          : storiesList.filter((s) => s.authorUid === user?.uid);
+      } else {
+        const snap = await getDocs(collection(db, 'stories'));
+        snap.forEach((d) => {
+          const data = d.data();
+          if (!isAdmin && data.authorUid !== user?.uid) return;
+          loadedStories.push({ id: d.id, ...data });
+        });
+      }
       setAnalyticsStories(loadedStories);
 
       const progSnap = await getDocs(collectionGroup(db, 'progress'));
@@ -947,6 +988,7 @@ export function Admin() {
           }
         };
 
+        const mammoth = (await import('mammoth')).default;
         const arrayBuffer = await docxFile.arrayBuffer();
         const result = await mammoth.convertToHtml(
           { arrayBuffer },
@@ -1118,7 +1160,7 @@ export function Admin() {
       <div className="max-w-md mx-auto mt-16 p-8 rounded-2xl paper-card">
         <div className="flex justify-center mb-6">
           <div className="w-16 h-16 bg-[#1A1A1A] dark:bg-white rounded-full flex items-center justify-center">
-            <Lock className="w-8 h-8 text-white dark:text-[#1A1A1A]" />
+            <Lock className="w-8 h-8 text-white dark:text-[#1A1A1A]" strokeWidth={1.75} />
           </div>
         </div>
         <h1 className="text-2xl font-serif font-bold text-center mb-8">
@@ -1127,7 +1169,7 @@ export function Admin() {
         <div className="space-y-6">
           <button
             onClick={handleLogin}
-            className="w-full font-bold text-[10px] uppercase tracking-widest py-4 rounded-full transition-all paper-btn-dark"
+            className="w-full font-bold text-[10px] uppercase tracking-widest py-4 rounded-full transition-colors duration-200 paper-btn-dark"
           >
             {t('loginWithGoogle')}
           </button>
@@ -1238,71 +1280,81 @@ export function Admin() {
         </div>
         <div className="grid grid-cols-2 sm:flex p-1.5 sm:p-1 rounded-2xl sm:rounded-full w-full sm:w-auto gap-1 sm:gap-0 paper-card">
           <button
+            type="button"
             onClick={() => setActiveTab('publish')}
+            aria-pressed={activeTab === 'publish'}
             className={cn(
-              'px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-all text-center flex items-center justify-center gap-1.5',
+              'min-h-[44px] sm:min-h-[38px] px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-colors text-center flex items-center justify-center gap-1.5',
               activeTab === 'publish'
                 ? 'paper-btn-dark shadow-sm'
                 : 'opacity-60 hover:opacity-100 paper-btn-light',
             )}
           >
-            <PenTool className="w-3.5 h-3.5" />
+            <PenTool className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span>{t('publish')}</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('manage')}
+            aria-pressed={activeTab === 'manage'}
             className={cn(
-              'px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-all text-center flex items-center justify-center gap-1.5',
+              'min-h-[44px] sm:min-h-[38px] px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-colors text-center flex items-center justify-center gap-1.5',
               activeTab === 'manage'
                 ? 'paper-btn-dark shadow-sm'
                 : 'opacity-60 hover:opacity-100 paper-btn-light',
             )}
           >
-            <Layers className="w-3.5 h-3.5" />
+            <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span>{t('manage')}</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('analytics')}
+            aria-pressed={activeTab === 'analytics'}
             className={cn(
-              'px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-all text-center flex items-center justify-center gap-1.5',
+              'min-h-[44px] sm:min-h-[38px] px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-colors text-center flex items-center justify-center gap-1.5',
               activeTab === 'analytics'
                 ? 'paper-btn-dark shadow-sm'
                 : 'opacity-60 hover:opacity-100 paper-btn-light',
             )}
           >
-            <BarChart2 className="w-3.5 h-3.5" />
+            <BarChart2 className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span>{t('analytics')}</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('comments')}
+            aria-pressed={activeTab === 'comments'}
             className={cn(
-              'px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-all text-center flex items-center justify-center gap-1.5',
+              'min-h-[44px] sm:min-h-[38px] px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-colors text-center flex items-center justify-center gap-1.5',
               activeTab === 'comments'
                 ? 'paper-btn-dark shadow-sm'
                 : 'opacity-60 hover:opacity-100 paper-btn-light',
             )}
           >
-            <MessageSquare className="w-3.5 h-3.5" />
+            <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span className="truncate">{t('moderateComments')}</span>
             {comments.filter((c) => c.status === 'pending').length > 0 && (
-              <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse flex-shrink-0"></span>
+              <span className="w-2 h-2 rounded-full bg-blue-500 flex-shrink-0"></span>
             )}
           </button>
 
           {user && (user.email || '').toLowerCase().trim() === ADMIN_EMAIL && (
             <button
+              type="button"
               onClick={() => setActiveTab('superadmin')}
+              aria-pressed={activeTab === 'superadmin'}
               className={cn(
-                'col-span-2 sm:col-span-1 px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-all text-center flex items-center justify-center gap-1.5',
+                'col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[38px] px-3 py-2.5 rounded-xl sm:rounded-full text-[10px] uppercase font-bold tracking-widest transition-colors text-center flex items-center justify-center gap-1.5',
                 activeTab === 'superadmin'
                   ? 'paper-btn-dark shadow-sm'
                   : 'opacity-60 hover:opacity-100 paper-btn-light',
               )}
             >
-              <Lock className="w-3.5 h-3.5" />
+              <Lock className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span>{t('superadmin')}</span>
             </button>
           )}
@@ -1315,7 +1367,7 @@ export function Admin() {
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-[#1A1A1A]/10 dark:border-white/10 pb-5">
               <div>
                 <h2 className="font-serif font-bold text-2xl flex items-center gap-2">
-                  <BarChart2 className="w-6 h-6 text-blue-500" />
+                  <BarChart2 className="w-6 h-6 text-blue-500" strokeWidth={1.75} />
                   <span>{t('analyticsDashboard', 'Análise e Métricas')}</span>
                 </h2>
                 <p className="text-xs opacity-60 mt-1">
@@ -1327,13 +1379,13 @@ export function Admin() {
                 <button
                   type="button"
                   onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-                  className="w-full px-4 py-2.5 focus:outline-none text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center justify-between gap-2 paper-btn-light"
+                  className="w-full px-4 py-2.5 focus:outline-none text-xs font-bold uppercase tracking-wider transition-colors duration-200 cursor-pointer flex items-center justify-between gap-2 paper-btn-light"
                 >
                   <div className="flex items-center gap-2 truncate">
                     {selectedStoryId === 'all' ? (
-                      <BarChart2 className="w-4 h-4 text-blue-500 flex-shrink-0" />
+                      <BarChart2 className="w-4 h-4 text-blue-500 flex-shrink-0" strokeWidth={1.75} />
                     ) : (
-                      <BookOpen className="w-4 h-4 text-[#1A1A1A] dark:text-[#F5F5F0] flex-shrink-0" />
+                      <BookOpen className="w-4 h-4 text-[#1A1A1A] dark:text-[#F5F5F0] flex-shrink-0" strokeWidth={1.75} />
                     )}
                     <span className="truncate">
                       {selectedStoryId === 'all'
@@ -1343,9 +1395,9 @@ export function Admin() {
                     </span>
                   </div>
                   {isDropdownOpen ? (
-                    <ChevronUp className="w-4 h-4 opacity-60 flex-shrink-0" />
+                    <ChevronUp className="w-4 h-4 opacity-60 flex-shrink-0" strokeWidth={1.75} />
                   ) : (
-                    <ChevronDown className="w-4 h-4 opacity-60 flex-shrink-0" />
+                    <ChevronDown className="w-4 h-4 opacity-60 flex-shrink-0" strokeWidth={1.75} />
                   )}
                 </button>
 
@@ -1355,7 +1407,7 @@ export function Admin() {
                       className="fixed inset-0 z-10"
                       onClick={() => setIsDropdownOpen(false)}
                     />
-                    <div className="absolute right-0 left-0 mt-2 border border-[#1A1A1A]/10 dark:border-white/10 rounded-xl shadow-lg z-20 max-h-60 overflow-y-auto py-1 animate-in fade-in slide-in-from-top-1 duration-100 paper-card">
+                    <div className="absolute right-0 left-0 mt-2 border border-[#1A1A1A]/10 dark:border-white/10 rounded-xl shadow-lg z-20 max-h-60 overflow-y-auto py-1 animate-in fade-in slide-in-from-top-1 duration-200 paper-card">
                       <button
                         type="button"
                         onClick={() => {
@@ -1369,7 +1421,7 @@ export function Admin() {
                             : 'text-[#1A1A1A] dark:text-[#F5F5F0]',
                         )}
                       >
-                        <BarChart2 className="w-4 h-4 text-blue-500 flex-shrink-0" />
+                        <BarChart2 className="w-4 h-4 text-blue-500 flex-shrink-0" strokeWidth={1.75} />
                         <span className="truncate">
                           {t('all', 'Todas as Histórias')}
                         </span>
@@ -1389,7 +1441,7 @@ export function Admin() {
                               : 'text-[#1A1A1A]/80 dark:text-[#F5F5F0]/80',
                           )}
                         >
-                          <BookOpen className="w-4 h-4 text-[#1A1A1A] dark:text-[#F5F5F0] opacity-75 flex-shrink-0" />
+                          <BookOpen className="w-4 h-4 text-[#1A1A1A] dark:text-[#F5F5F0] opacity-75 flex-shrink-0" strokeWidth={1.75} />
                           <span className="truncate">{s.title}</span>
                         </button>
                       ))}
@@ -1401,14 +1453,14 @@ export function Admin() {
 
             {loadingAnalytics ? (
               <div className="flex flex-col items-center justify-center py-16 space-y-4">
-                <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+                <Loader2 className="w-8 h-8 animate-spin text-blue-500" strokeWidth={1.75} />
                 <span className="text-xs opacity-60">
                   Processando e compilando dados de leitura reais...
                 </span>
               </div>
             ) : progressRecords.length === 0 ? (
               <div className="text-center py-12 border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl p-6 space-y-3 paper-card opacity-80">
-                <Sparkles className="w-8 h-8 mx-auto opacity-40 text-blue-500" />
+                <Sparkles className="w-8 h-8 mx-auto opacity-40 text-blue-500" strokeWidth={1.75} />
                 <h4 className="font-serif font-bold text-sm">
                   Sem dados de leitura ainda
                 </h4>
@@ -1423,7 +1475,7 @@ export function Admin() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="p-4 rounded-2xl space-y-1 paper-card">
                     <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider opacity-60">
-                      <Clock className="w-4 h-4 text-blue-500" />
+                      <Clock className="w-4 h-4 text-blue-500" strokeWidth={1.75} />
                       <span>{t('avgReadingTime')}</span>
                     </div>
                     <div className="text-2xl font-serif font-bold">
@@ -1438,7 +1490,7 @@ export function Admin() {
 
                   <div className="p-4 rounded-2xl space-y-1 paper-card">
                     <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider opacity-60">
-                      <Users className="w-4 h-4 text-blue-500" />
+                      <Users className="w-4 h-4 text-blue-500" strokeWidth={1.75} />
                       <span>{t('readingMetrics', 'Leitores Ativos')}</span>
                     </div>
                     <div className="text-2xl font-serif font-bold">
@@ -1454,7 +1506,7 @@ export function Admin() {
 
                   <div className="p-4 rounded-2xl space-y-1 paper-card">
                     <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider opacity-60">
-                      <TrendingUp className="w-4 h-4 text-emerald-500" />
+                      <TrendingUp className="w-4 h-4 text-emerald-500" strokeWidth={1.75} />
                       <span>{t('retentionRate')}</span>
                     </div>
                     <div className="text-2xl font-serif font-bold">
@@ -1530,6 +1582,10 @@ export function Admin() {
                                       <img
                                         src={formatCoverUrl(s.coverImage)}
                                         alt=""
+                                        width={32}
+                                        height={40}
+                                        loading="lazy"
+                                        decoding="async"
                                         className="w-full h-full object-cover"
                                         referrerPolicy="no-referrer"
                                       />
@@ -1568,7 +1624,13 @@ export function Admin() {
                                 </td>
                                 <td className="py-4 text-right">
                                   <div className="flex items-center justify-end gap-1 font-bold text-blue-500">
-                                    <Star className="w-3.5 h-3.5 fill-current" />
+                                    <Star
+                                      className={cn(
+                                        'w-3.5 h-3.5',
+                                        s.ratingsCount > 0 && 'fill-current',
+                                      )}
+                                      strokeWidth={1.75}
+                                    />
                                     <span>{ratingAvg}</span>
                                   </div>
                                 </td>
@@ -1617,6 +1679,10 @@ export function Admin() {
                                   <img
                                     src={formatCoverUrl(s.coverImage)}
                                     alt=""
+                                    width={32}
+                                    height={40}
+                                    loading="lazy"
+                                    decoding="async"
                                     className="w-full h-full object-cover"
                                     referrerPolicy="no-referrer"
                                   />
@@ -1634,7 +1700,13 @@ export function Admin() {
                                 </div>
                               </div>
                               <div className="flex items-center gap-1 font-bold text-blue-500 bg-blue-500/10 px-2 py-0.5 rounded-lg">
-                                <Star className="w-3.5 h-3.5 fill-current" />
+                                <Star
+                                  className={cn(
+                                    'w-3.5 h-3.5',
+                                    s.ratingsCount > 0 && 'fill-current',
+                                  )}
+                                  strokeWidth={1.75}
+                                />
                                 <span className="text-[11px]">{ratingAvg}</span>
                               </div>
                             </div>
@@ -1673,8 +1745,8 @@ export function Admin() {
                               </div>
                               <div className="w-full bg-black/10 dark:bg-white/10 h-1.5 rounded-full overflow-hidden">
                                 <div
-                                  className="bg-blue-500 h-full rounded-full transition-all duration-500"
-                                  style={{ width: `${avgProg}%` }}
+                                  className="w-full bg-blue-500 h-full rounded-full origin-left transition-transform duration-200"
+                                  style={{ transform: `scaleX(${avgProg / 100})` }}
                                 ></div>
                               </div>
                             </div>
@@ -1687,7 +1759,7 @@ export function Admin() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-[#1A1A1A]/10 dark:border-white/10">
                     <div className="p-5 rounded-2xl space-y-3 paper-card">
                       <h3 className="font-serif font-bold text-sm uppercase tracking-wider opacity-80 flex items-center gap-2">
-                        <TrendingUp className="w-4 h-4 text-blue-500" />
+                        <TrendingUp className="w-4 h-4 text-blue-500" strokeWidth={1.75} />
                         <span>{t('retentionByPage')}</span>
                       </h3>
                       <p className="text-xs opacity-60">
@@ -1713,8 +1785,8 @@ export function Admin() {
                             </div>
                             <div className="w-full bg-black/10 dark:bg-white/10 h-2 rounded-full overflow-hidden">
                               <div
-                                className="bg-blue-500 h-full rounded-full transition-all duration-500"
-                                style={{ width: `${data.percentage}%` }}
+                                className="w-full bg-blue-500 h-full rounded-full origin-left transition-transform duration-200"
+                                style={{ transform: `scaleX(${data.percentage / 100})` }}
                               ></div>
                             </div>
                           </div>
@@ -1725,7 +1797,7 @@ export function Admin() {
                     <div className="p-5 rounded-2xl flex flex-col justify-between space-y-4 paper-card">
                       <div>
                         <h3 className="font-serif font-bold text-sm uppercase tracking-wider opacity-80 flex items-center gap-2">
-                          <Star className="w-4 h-4 text-blue-500" />
+                          <Star className="w-4 h-4 text-blue-500" strokeWidth={1.75} />
                           <span>{t('engagementAndReviews')}</span>
                         </h3>
                         <p className="text-xs opacity-60 mt-1">
@@ -1801,12 +1873,12 @@ export function Admin() {
           <div className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="p-6 rounded-2xl flex flex-col items-center justify-center text-center paper-card">
-                <UserIcon className="w-8 h-8 opacity-40 mb-4" />
+                <UserIcon className="w-8 h-8 opacity-40 mb-4" strokeWidth={1.75} />
                 <div className="text-[10px] font-bold uppercase tracking-widest opacity-60 mb-2">
                   {t('totalRegisteredUsers')}
                 </div>
                 {loadingSuperadmin ? (
-                  <Loader2 className="w-6 h-6 animate-spin opacity-40" />
+                  <Loader2 className="w-6 h-6 animate-spin opacity-40" strokeWidth={1.75} />
                 ) : (
                   <div className="text-4xl font-serif font-bold">
                     {totalUsers ?? 0}
@@ -1815,12 +1887,12 @@ export function Admin() {
               </div>
 
               <div className="p-6 rounded-2xl flex flex-col items-center justify-center text-center paper-card">
-                <Heart className="w-8 h-8 opacity-40 mb-4 text-red-500" />
+                <Heart className="w-8 h-8 opacity-40 mb-4 text-red-500" strokeWidth={1.75} />
                 <div className="text-[10px] font-bold uppercase tracking-widest opacity-60 mb-2">
                   {t('totalFavoritesInSite')}
                 </div>
                 {loadingSuperadmin ? (
-                  <Loader2 className="w-6 h-6 animate-spin opacity-40" />
+                  <Loader2 className="w-6 h-6 animate-spin opacity-40" strokeWidth={1.75} />
                 ) : (
                   <div className="text-4xl font-serif font-bold">
                     {totalFavorites ?? 0}
@@ -1881,7 +1953,7 @@ export function Admin() {
 
               {loadingRequests ? (
                 <div className="flex justify-center p-4">
-                  <Loader2 className="w-6 h-6 animate-spin opacity-40" />
+                  <Loader2 className="w-6 h-6 animate-spin opacity-40" strokeWidth={1.75} />
                 </div>
               ) : authorRequests.length === 0 ? (
                 <div className="text-center py-10 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
@@ -1892,7 +1964,7 @@ export function Admin() {
                   {authorRequests.map((req) => (
                     <div
                       key={req.id}
-                      className="flex flex-col sm:flex-row justify-between items-start sm:items-center p-4 rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 gap-4 transition-all hover:translate-x-1 paper-card"
+                      className="flex flex-col sm:flex-row justify-between items-start sm:items-center p-4 rounded-xl border border-[#1A1A1A]/10 dark:border-white/10 gap-4 transition-transform duration-200 hover:translate-x-1 paper-card"
                     >
                       <div>
                         <div className="font-bold text-sm">
@@ -1904,7 +1976,7 @@ export function Admin() {
                       </div>
                       <button
                         onClick={() => approveAuthor(req.id)}
-                        className="px-5 py-2.5 text-[10px] font-bold uppercase tracking-widest rounded-full transition-all whitespace-nowrap paper-btn-dark"
+                        className="px-5 py-2.5 text-[10px] font-bold uppercase tracking-widest rounded-full transition-[background-color,transform] duration-200 whitespace-nowrap paper-btn-dark"
                       >
                         {t('authorize')}
                       </button>
@@ -1927,14 +1999,14 @@ export function Admin() {
                 <button
                   type="button"
                   onClick={() => setShowUsersList(!showUsersList)}
-                  className="px-5 py-2.5 text-[10px] font-bold uppercase tracking-widest rounded-full transition-all whitespace-nowrap paper-btn-dark"
+                  className="px-5 py-2.5 text-[10px] font-bold uppercase tracking-widest rounded-full transition-[background-color,transform] duration-200 whitespace-nowrap paper-btn-dark"
                 >
                   {showUsersList ? t('hideUsers') : t('showUsers')}
                 </button>
               </div>
 
               {showUsersList && (
-                <div className="space-y-4 pt-4 border-t border-[#1A1A1A]/10 dark:border-white/10 animate-in fade-in duration-300">
+                <div className="space-y-4 pt-4 border-t border-[#1A1A1A]/10 dark:border-white/10 animate-in fade-in duration-200">
                   <div className="relative">
                     <input
                       type="text"
@@ -1956,7 +2028,7 @@ export function Admin() {
 
                   {loadingSuperadmin ? (
                     <div className="flex justify-center py-8">
-                      <Loader2 className="w-6 h-6 animate-spin opacity-40" />
+                      <Loader2 className="w-6 h-6 animate-spin opacity-40" strokeWidth={1.75} />
                     </div>
                   ) : filteredUsers.length === 0 ? (
                     <div className="text-center py-10 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
@@ -2072,27 +2144,29 @@ export function Admin() {
             <button
               type="button"
               onClick={() => setCreationMode('writer')}
+              aria-pressed={creationMode === 'writer'}
               className={cn(
-                'flex-1 py-2.5 px-4 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-all',
+                'flex-1 min-h-[44px] py-2.5 px-4 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors',
                 creationMode === 'writer'
                   ? 'paper-btn-dark shadow-sm'
                   : 'opacity-60 hover:opacity-100 paper-btn-light',
               )}
             >
-              <PenTool className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <PenTool className="w-4 h-4 text-blue-600 dark:text-blue-400" strokeWidth={1.75} />
               {t('writeOnSite')}
             </button>
             <button
               type="button"
               onClick={() => setCreationMode('docx')}
+              aria-pressed={creationMode === 'docx'}
               className={cn(
-                'flex-1 py-2.5 px-4 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-all',
+                'flex-1 min-h-[44px] py-2.5 px-4 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors',
                 creationMode === 'docx'
                   ? 'paper-btn-dark shadow-sm'
                   : 'opacity-60 hover:opacity-100 paper-btn-light',
               )}
             >
-              <FileText className="w-4 h-4" />
+              <FileText className="w-4 h-4" strokeWidth={1.75} />
               {t('uploadDocxFile')}
             </button>
           </div>
@@ -2106,7 +2180,7 @@ export function Admin() {
                 type="text"
                 value={title || ''}
                 onChange={(e) => setTitle(e.target.value)}
-                className="w-full px-4 py-3 rounded-xl focus:outline-none text-sm paper-card"
+                className="w-full min-h-[44px] px-4 py-3 rounded-xl focus:outline-none text-sm paper-card"
                 placeholder={t('storyTitlePlaceholder')}
                 required
               />
@@ -2119,7 +2193,7 @@ export function Admin() {
                 type="text"
                 value={author || ''}
                 onChange={(e) => setAuthor(e.target.value)}
-                className="w-full px-4 py-3 rounded-xl focus:outline-none text-sm paper-card"
+                className="w-full min-h-[44px] px-4 py-3 rounded-xl focus:outline-none text-sm paper-card"
                 placeholder={t('authorPlaceholder')}
                 required
               />
@@ -2129,7 +2203,7 @@ export function Admin() {
                     <button
                       type="button"
                       onClick={() => setAuthor(profile.displayName!)}
-                      className="text-[9px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-all active:scale-95 paper-btn-accent"
+                      className="min-h-[36px] text-[9px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-[background-color,transform] duration-200 active:scale-95 paper-btn-accent"
                     >
                       {t('useMyName', { name: profile.displayName })}
                     </button>
@@ -2139,14 +2213,14 @@ export function Admin() {
                       <button
                         type="button"
                         onClick={() => setAuthor(`@${profile.username}`)}
-                        className="text-[9px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-all active:scale-95 paper-btn-accent"
+                        className="min-h-[36px] text-[9px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-[background-color,transform] duration-200 active:scale-95 paper-btn-accent"
                       >
                         {t('useMyUsername', { username: profile.username })}
                       </button>
                       <button
                         type="button"
                         onClick={() => setAuthor(profile.username!)}
-                        className="text-[9px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-all active:scale-95 paper-btn-accent"
+                        className="min-h-[36px] text-[9px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-[background-color,transform] duration-200 active:scale-95 paper-btn-accent"
                       >
                         {t('useUsernameOnly', { username: profile.username })}
                       </button>
@@ -2193,6 +2267,7 @@ export function Admin() {
                         ? 'text-[#1A1A1A] dark:text-white'
                         : 'text-[#1A1A1A]/40 dark:text-white/40',
                     )}
+                    strokeWidth={1.75}
                   />
                   <p className="text-xs font-bold opacity-60 truncate max-w-[200px] px-2">
                     {coverFile ? coverFile.name : t('coverImagePlaceholder')}
@@ -2228,6 +2303,7 @@ export function Admin() {
                           ? 'text-[#1A1A1A] dark:text-white'
                           : 'text-[#1A1A1A]/40 dark:text-white/40',
                       )}
+                      strokeWidth={1.75}
                     />
                     <p className="text-xs font-bold opacity-60 truncate max-w-[200px] px-2">
                       {docxFile ? docxFile.name : t('storyFilePlaceholder')}
@@ -2249,7 +2325,7 @@ export function Admin() {
           {creationMode === 'writer' && (
             <div className="pt-2 border-t border-[#1A1A1A]/10 dark:border-white/10 space-y-3">
               <label className="block text-xs uppercase font-bold tracking-widest opacity-80 flex items-center gap-2">
-                <PenTool className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <PenTool className="w-4 h-4 text-blue-600 dark:text-blue-400" strokeWidth={1.75} />
                 <span>{t('writerNoticeFullScreen')}</span>
               </label>
             </div>
@@ -2267,7 +2343,7 @@ export function Admin() {
               <div className="flex justify-between items-center text-xs font-bold uppercase tracking-widest">
                 <span className="flex items-center gap-2">
                   {isUploading && (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
                   )}
                   {currentStage}
                 </span>
@@ -2276,12 +2352,12 @@ export function Admin() {
               <div className="w-full bg-[#1A1A1A]/10 dark:bg-white/10 h-2.5 rounded-full overflow-hidden">
                 <div
                   className={cn(
-                    'h-full transition-all duration-300 rounded-full',
+                    'w-full h-full origin-left transition-transform duration-300 rounded-full',
                     errorDetails
                       ? 'bg-red-500'
                       : 'bg-[#1A1A1A] dark:bg-[#F5F5F0]',
                   )}
-                  style={{ width: `${progressPercent}%` }}
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(100, progressPercent)) / 100})` }}
                 />
               </div>
             </div>
@@ -2290,7 +2366,7 @@ export function Admin() {
           {errorDetails && (
             <div className="p-5 rounded-2xl bg-red-500/10 border border-red-500/30 text-red-800 dark:text-red-300 space-y-3 text-left">
               <div className="flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-red-600 dark:text-red-400">
-                <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+                <span className="w-2 h-2 rounded-full bg-red-500"></span>
                 {t('realTimeError', { stage: errorDetails.stage })}
               </div>
               <p className="text-sm font-semibold leading-relaxed">
@@ -2312,12 +2388,12 @@ export function Admin() {
                 type="button"
                 disabled={isUploading}
                 onClick={() => handleSaveStory(true)}
-                className="flex-1 flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-widest py-4 rounded-xl transition-all disabled:opacity-50 paper-btn-accent"
+                className="flex-1 flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-widest py-4 rounded-xl transition-[background-color,transform,opacity] duration-200 disabled:opacity-50 paper-btn-accent"
               >
                 {isUploading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                 ) : (
-                  <Save className="w-4 h-4" />
+                  <Save className="w-4 h-4" strokeWidth={1.75} />
                 )}
                 {t('saveDraft')}
               </button>
@@ -2326,12 +2402,12 @@ export function Admin() {
                 type="button"
                 disabled={isUploading}
                 onClick={() => handleSaveStory(false)}
-                className="flex-1 flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-widest py-4 rounded-xl transition-all disabled:opacity-50 paper-btn-dark"
+                className="flex-1 flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-widest py-4 rounded-xl transition-[background-color,transform,opacity] duration-200 disabled:opacity-50 paper-btn-dark"
               >
                 {isUploading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                 ) : (
-                  <Upload className="w-4 h-4" />
+                  <Upload className="w-4 h-4" strokeWidth={1.75} />
                 )}
                 {t('publishNow')}
               </button>
@@ -2342,12 +2418,12 @@ export function Admin() {
                 type="button"
                 disabled={isUploading}
                 onClick={handleStartWritingOnSite}
-                className="w-full flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-widest py-4 rounded-xl transition-all disabled:opacity-50 paper-btn-dark"
+                className="w-full flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-widest py-4 rounded-xl transition-[background-color,transform,opacity] duration-200 disabled:opacity-50 paper-btn-dark"
               >
                 {isUploading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                 ) : (
-                  <PenTool className="w-4 h-4" />
+                  <PenTool className="w-4 h-4" strokeWidth={1.75} />
                 )}
                 {t('writeOnSite')}
               </button>
@@ -2359,24 +2435,26 @@ export function Admin() {
       {activeTab === 'manage' && (
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 p-4 rounded-2xl paper-card">
-            <div className="flex items-center gap-3 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
               <div className="relative w-full sm:w-64">
-                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-40" />
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-40" strokeWidth={1.75} />
                 <input
                   type="text"
                   placeholder={t('searchPlaceholder')}
                   value={searchStoryQuery || ''}
                   onChange={(e) => setSearchStoryQuery(e.target.value)}
-                  className="w-full pl-9 pr-4 py-2 text-xs rounded-xl focus:outline-none paper-card"
+                  className="w-full min-h-[44px] sm:min-h-[38px] pl-9 pr-4 py-2 text-xs rounded-xl focus:outline-none paper-card"
                 />
               </div>
 
               {/* Status Filter Tabs */}
               <div className="flex p-1 rounded-xl text-[10px] font-bold uppercase tracking-wider shrink-0 paper-card">
                 <button
+                  type="button"
                   onClick={() => setStatusFilter('all')}
+                  aria-pressed={statusFilter === 'all'}
                   className={cn(
-                    'px-2.5 py-1 rounded-lg transition-colors',
+                    'min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg transition-colors',
                     statusFilter === 'all'
                       ? 'paper-btn-dark'
                       : 'opacity-60 paper-btn-light',
@@ -2385,9 +2463,11 @@ export function Admin() {
                   {t('all')}
                 </button>
                 <button
+                  type="button"
                   onClick={() => setStatusFilter('published')}
+                  aria-pressed={statusFilter === 'published'}
                   className={cn(
-                    'px-2.5 py-1 rounded-lg transition-colors',
+                    'min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg transition-colors',
                     statusFilter === 'published'
                       ? 'paper-btn-dark'
                       : 'opacity-60 paper-btn-light',
@@ -2396,9 +2476,11 @@ export function Admin() {
                   {t('published')}
                 </button>
                 <button
+                  type="button"
                   onClick={() => setStatusFilter('drafts')}
+                  aria-pressed={statusFilter === 'drafts'}
                   className={cn(
-                    'px-2.5 py-1 rounded-lg transition-colors',
+                    'min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg transition-colors',
                     statusFilter === 'drafts'
                       ? 'paper-btn-dark'
                       : 'opacity-60 paper-btn-light',
@@ -2410,9 +2492,10 @@ export function Admin() {
             </div>
 
             <button
+              type="button"
               onClick={loadStoriesList}
               disabled={loadingStories}
-              className="text-xs font-bold uppercase tracking-wider opacity-60 hover:opacity-100 transition-opacity paper-btn-light px-3 py-1.5 rounded-xl"
+              className="min-h-[44px] sm:min-h-[36px] text-xs font-bold uppercase tracking-wider opacity-70 hover:opacity-100 transition-opacity paper-btn-light px-3.5 py-2 rounded-xl"
             >
               {loadingStories ? t('loading') : t('updateList')}
             </button>
@@ -2425,7 +2508,7 @@ export function Admin() {
           )}
 
           {loadingStories ? (
-            <div className="text-center py-20 animate-pulse text-sm">
+            <div className="text-center py-20 opacity-60 text-sm">
               {t('loadingStories')}
             </div>
           ) : storiesList.length === 0 ? (
@@ -2453,21 +2536,23 @@ export function Admin() {
                   return (
                     <div
                       key={story.id}
-                      className="p-6 rounded-2xl space-y-4 transition-all paper-card"
+                      className="p-6 rounded-2xl space-y-4 transition-colors duration-200 paper-card"
                     >
                       {isEditing ? (
                         <div className="space-y-4">
                           <div className="flex justify-between items-center border-b border-[#1A1A1A]/10 dark:border-white/10 pb-3">
                             <span className="text-xs font-bold uppercase tracking-widest opacity-60 flex items-center gap-1.5">
-                              <Pencil className="w-3.5 h-3.5" />{' '}
+                              <Pencil className="w-3.5 h-3.5" strokeWidth={1.75} />{' '}
                               {t('editStory')}
                             </span>
                             <button
+                              type="button"
                               onClick={handleCancelEdit}
-                              className="p-1 rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 opacity-60 hover:opacity-100"
+                              className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5 opacity-60 hover:opacity-100"
                               title={t('cancel')}
+                              aria-label={t('cancel')}
                             >
-                              <X className="w-4 h-4" />
+                              <X className="w-4 h-4" strokeWidth={1.75} />
                             </button>
                           </div>
 
@@ -2501,7 +2586,7 @@ export function Admin() {
                                       onClick={() =>
                                         setEditAuthor(profile.displayName!)
                                       }
-                                      className="text-[8px] font-bold uppercase tracking-wider px-2 py-1 bg-blue-500/10 text-blue-800 dark:text-blue-400 border border-blue-500/20 rounded-lg hover:bg-blue-500 hover:text-white transition-all active:scale-95"
+                                      className="text-[8px] font-bold uppercase tracking-wider px-2 py-1 bg-blue-500/10 text-blue-800 dark:text-blue-400 border border-blue-500/20 rounded-lg hover:bg-blue-500 hover:text-white transition-[background-color,color,transform] duration-200 active:scale-95"
                                     >
                                       {t('useShortName', {
                                         name: profile.displayName,
@@ -2515,7 +2600,7 @@ export function Admin() {
                                         onClick={() =>
                                           setEditAuthor(`@${profile.username}`)
                                         }
-                                        className="text-[8px] font-bold uppercase tracking-wider px-2 py-1 bg-blue-500/10 text-blue-800 dark:text-blue-400 border border-blue-500/20 rounded-lg hover:bg-blue-500 hover:text-white transition-all active:scale-95"
+                                        className="text-[8px] font-bold uppercase tracking-wider px-2 py-1 bg-blue-500/10 text-blue-800 dark:text-blue-400 border border-blue-500/20 rounded-lg hover:bg-blue-500 hover:text-white transition-[background-color,color,transform] duration-200 active:scale-95"
                                       >
                                         {t('useShortName', {
                                           name: `@${profile.username}`,
@@ -2526,7 +2611,7 @@ export function Admin() {
                                         onClick={() =>
                                           setEditAuthor(profile.username!)
                                         }
-                                        className="text-[8px] font-bold uppercase tracking-wider px-2 py-1 bg-blue-500/10 text-blue-800 dark:text-blue-400 border border-blue-500/20 rounded-lg hover:bg-blue-500 hover:text-white transition-all active:scale-95"
+                                        className="text-[8px] font-bold uppercase tracking-wider px-2 py-1 bg-blue-500/10 text-blue-800 dark:text-blue-400 border border-blue-500/20 rounded-lg hover:bg-blue-500 hover:text-white transition-[background-color,color,transform] duration-200 active:scale-95"
                                       >
                                         {t('useShortName', {
                                           name: profile.username,
@@ -2562,11 +2647,15 @@ export function Admin() {
                                   <img
                                     src={editCoverImage}
                                     alt="Cover Preview"
+                                    width={80}
+                                    height={120}
+                                    loading="lazy"
+                                    decoding="async"
                                     className="w-full h-full object-cover"
                                     referrerPolicy="no-referrer"
                                   />
                                 ) : (
-                                  <ImageIcon className="w-6 h-6 opacity-20" />
+                                  <ImageIcon className="w-6 h-6 opacity-20" strokeWidth={1.75} />
                                 )}
                               </div>
                             </div>
@@ -2591,6 +2680,7 @@ export function Admin() {
                                         ? 'text-[#1A1A1A] dark:text-white'
                                         : 'text-[#1A1A1A]/40 dark:text-white/40',
                                     )}
+                                    strokeWidth={1.75}
                                   />
                                   <p className="text-xs font-bold opacity-60 truncate max-w-[200px] px-2 text-center">
                                     {editCoverFile
@@ -2647,7 +2737,7 @@ export function Admin() {
                               type="button"
                               onClick={handleCancelEdit}
                               disabled={isSavingEdit}
-                              className="px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider border border-[#1A1A1A]/20 dark:border-white/20 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5"
+                              className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider border border-[#1A1A1A]/20 dark:border-white/20 hover:bg-[#1A1A1A]/5 dark:hover:bg-white/5"
                             >
                               {t('cancel')}
                             </button>
@@ -2655,12 +2745,12 @@ export function Admin() {
                               type="button"
                               onClick={() => handleSaveEdit(story.id)}
                               disabled={isSavingEdit}
-                              className="px-5 py-2 rounded-xl text-xs font-bold uppercase tracking-wider bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                              className="min-h-[44px] px-5 py-2 rounded-xl text-xs font-bold uppercase tracking-wider bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
                             >
                               {isSavingEdit ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.75} />
                               ) : (
-                                <Save className="w-3.5 h-3.5" />
+                                <Save className="w-3.5 h-3.5" strokeWidth={1.75} />
                               )}
                               {t('saveChanges')}
                             </button>
@@ -2696,7 +2786,7 @@ export function Admin() {
                               </div>
 
                               <div className="text-xs opacity-70 flex items-center gap-1">
-                                <UserIcon className="w-3 h-3 opacity-60" />{' '}
+                                <UserIcon className="w-3 h-3 opacity-60" strokeWidth={1.75} />{' '}
                                 {story.author || t('unknownAuthor')}
                               </div>
 
@@ -2757,11 +2847,12 @@ export function Admin() {
                           <div className="grid grid-cols-2 sm:flex sm:flex-col gap-2 w-full sm:w-auto shrink-0 pt-3 sm:pt-0 border-t sm:border-t-0 border-[#1A1A1A]/10 dark:border-white/10">
                             {/* Write/Edit Content on Site */}
                             <button
+                              type="button"
                               onClick={() => navigate(`/writer/${story.id}`)}
                               disabled={isDeletingThis}
-                              className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 min-h-[38px] paper-btn-accent"
+                              className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] paper-btn-accent"
                             >
-                              <PenTool className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <PenTool className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" strokeWidth={1.75} />
                               <span className="truncate">
                                 {t('editInSite')}
                               </span>
@@ -2770,13 +2861,14 @@ export function Admin() {
                             {/* Quick Publish if Draft */}
                             {story.isDraft && (
                               <button
+                                type="button"
                                 onClick={() =>
                                   handleQuickPublishDraft(story.id)
                                 }
                                 disabled={isDeletingThis}
-                                className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm min-h-[38px] paper-btn-dark"
+                                className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center justify-center gap-1.5 shadow-sm min-h-[44px] sm:min-h-[38px] paper-btn-dark"
                               >
-                                <Send className="w-3.5 h-3.5 shrink-0" />
+                                <Send className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                                 <span className="truncate">
                                   {t('publishNow')}
                                 </span>
@@ -2786,11 +2878,12 @@ export function Admin() {
                             {/* Revert to Draft if Published */}
                             {!story.isDraft && (
                               <button
+                                type="button"
                                 onClick={() => setStoryToRevert(story)}
                                 disabled={isDeletingThis}
-                                className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm min-h-[38px] paper-btn-accent"
+                                className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center justify-center gap-1.5 shadow-sm min-h-[44px] sm:min-h-[38px] paper-btn-accent"
                               >
-                                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                                <RotateCcw className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                                 <span className="truncate">
                                   {t('revertToDraft')}
                                 </span>
@@ -2798,22 +2891,24 @@ export function Admin() {
                             )}
 
                             <button
+                              type="button"
                               onClick={() => handleStartEdit(story)}
                               disabled={isDeletingThis}
-                              className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 min-h-[38px] paper-btn-light"
+                              className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] paper-btn-light"
                             >
-                              <Pencil className="w-3.5 h-3.5 shrink-0" />{' '}
+                              <Pencil className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />{' '}
                               <span className="truncate">{t('editLabel')}</span>
                             </button>
                             <button
+                              type="button"
                               onClick={() => setStoryToDelete(story)}
                               disabled={isDeletingThis}
-                              className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 min-h-[38px] paper-btn-red"
+                              className="px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center justify-center gap-1.5 disabled:opacity-50 min-h-[44px] sm:min-h-[38px] paper-btn-red"
                             >
                               {isDeletingThis ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
                               ) : (
-                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                               )}
                               <span className="truncate">
                                 {t('deleteLabel')}
@@ -2835,7 +2930,7 @@ export function Admin() {
           {commentsMsg && (
             <div className="flex items-center justify-between gap-3 bg-emerald-500/10 border border-emerald-500/25 p-4 rounded-2xl text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
               <div className="flex items-center gap-2">
-                <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" strokeWidth={1.75} />
                 <span>{commentsMsg}</span>
               </div>
               <button
@@ -2843,7 +2938,7 @@ export function Admin() {
                 className="opacity-60 hover:opacity-100 p-1 rounded-full hover:bg-emerald-500/15 transition-colors"
                 title="Fechar"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
             </div>
           )}
@@ -2904,7 +2999,7 @@ export function Admin() {
           </div>
 
           {loadingComments ? (
-            <div className="text-center py-20 animate-pulse text-sm font-serif">
+            <div className="text-center py-20 opacity-60 text-sm font-serif">
               {t('loadingComments')}
             </div>
           ) : filteredComments.length === 0 ? (
@@ -2945,6 +3040,7 @@ export function Admin() {
                               ? 'fill-blue-400 text-blue-400'
                               : 'opacity-15',
                           )}
+                          strokeWidth={i < c.rating ? 2.25 : 1.75}
                         />
                       ))}
                     </div>
@@ -2990,9 +3086,9 @@ export function Admin() {
                         onClick={() =>
                           updateCommentStatus(c.storyId, c.id, 'approved')
                         }
-                        className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 shadow-sm min-h-[44px] paper-btn-dark"
+                        className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 active:scale-95 shadow-sm min-h-[44px] paper-btn-dark"
                       >
-                        <CheckCircle className="w-4 h-4 shrink-0" />
+                        <CheckCircle className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                         <span>{t('approve')}</span>
                       </button>
                     )}
@@ -3002,9 +3098,9 @@ export function Admin() {
                         onClick={() =>
                           updateCommentStatus(c.storyId, c.id, 'rejected')
                         }
-                        className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 shadow-sm min-h-[44px] paper-btn-red"
+                        className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 active:scale-95 shadow-sm min-h-[44px] paper-btn-red"
                       >
-                        <XCircle className="w-4 h-4 shrink-0" />
+                        <XCircle className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                         <span>{t('reject')}</span>
                       </button>
                     )}
@@ -3014,9 +3110,9 @@ export function Admin() {
                         onClick={() =>
                           updateCommentStatus(c.storyId, c.id, 'hidden')
                         }
-                        className="flex items-center justify-center gap-1.5 px-3 py-2 opacity-80 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 min-h-[44px] paper-btn-light"
+                        className="flex items-center justify-center gap-1.5 px-3 py-2 opacity-80 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 active:scale-95 min-h-[44px] paper-btn-light"
                       >
-                        <EyeOff className="w-4 h-4 shrink-0" />
+                        <EyeOff className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                         <span>{t('hide')}</span>
                       </button>
                     )}
@@ -3024,20 +3120,20 @@ export function Admin() {
                     {c.text && (
                       <button
                         onClick={() => setCommentToDeleteText(c)}
-                        className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 min-h-[44px] paper-btn-accent"
+                        className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 active:scale-95 min-h-[44px] paper-btn-accent"
                         title="Excluir apenas o texto do comentário, mantendo a avaliação e estrelas"
                       >
-                        <XCircle className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <XCircle className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" strokeWidth={1.75} />
                         <span>Apagar Texto</span>
                       </button>
                     )}
 
                     <button
                       onClick={() => setCommentToDeleteAll(c)}
-                      className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 min-h-[44px] paper-btn-red"
+                      className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 active:scale-95 min-h-[44px] paper-btn-red"
                       title="Excluir a avaliação inteira (comentário e nota)"
                     >
-                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                       <span>Excluir Tudo</span>
                     </button>
                   </div>
@@ -3050,11 +3146,22 @@ export function Admin() {
 
       {/* Confirmation Modal for Story Deletion */}
       {storyToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="max-w-md w-full rounded-2xl p-6 shadow-2xl space-y-4 paper-card">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
+          onClick={() => {
+            if (deletingStoryId !== storyToDelete.id) setStoryToDelete(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('confirmDeleteTitle')}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl p-6 shadow-2xl space-y-4 paper-card"
+          >
             <div className="flex items-center gap-3 text-red-600 dark:text-red-400">
               <div className="p-3 bg-red-500/10 rounded-full">
-                <Trash2 className="w-6 h-6" />
+                <Trash2 className="w-6 h-6" strokeWidth={1.75} />
               </div>
               <div>
                 <h3 className="font-serif font-bold text-lg text-[#1A1A1A] dark:text-white">
@@ -3077,7 +3184,7 @@ export function Admin() {
                 type="button"
                 onClick={() => setStoryToDelete(null)}
                 disabled={deletingStoryId === storyToDelete.id}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all paper-btn-light"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors duration-200 paper-btn-light"
               >
                 {t('cancel')}
               </button>
@@ -3085,12 +3192,12 @@ export function Admin() {
                 type="button"
                 onClick={() => confirmDeleteStory(storyToDelete)}
                 disabled={deletingStoryId === storyToDelete.id}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 disabled:opacity-50 paper-btn-red"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center gap-2 disabled:opacity-50 paper-btn-red"
               >
                 {deletingStoryId === storyToDelete.id ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                 ) : (
-                  <Trash2 className="w-4 h-4" />
+                  <Trash2 className="w-4 h-4" strokeWidth={1.75} />
                 )}
                 {t('yesDelete')}
               </button>
@@ -3101,11 +3208,22 @@ export function Admin() {
 
       {/* Confirmation Modal for Story Unpublishing */}
       {storyToRevert && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="max-w-md w-full rounded-2xl p-6 shadow-2xl space-y-4 paper-card">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
+          onClick={() => {
+            if (revertingStoryId !== storyToRevert.id) setStoryToRevert(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('revertToDraft')}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl p-6 shadow-2xl space-y-4 paper-card"
+          >
             <div className="flex items-center gap-3 text-blue-600 dark:text-blue-400">
               <div className="p-3 bg-blue-500/10 rounded-full">
-                <RotateCcw className="w-6 h-6" />
+                <RotateCcw className="w-6 h-6" strokeWidth={1.75} />
               </div>
               <div>
                 <h3 className="font-serif font-bold text-lg text-[#1A1A1A] dark:text-white">
@@ -3124,7 +3242,7 @@ export function Admin() {
                 type="button"
                 onClick={() => setStoryToRevert(null)}
                 disabled={revertingStoryId === storyToRevert.id}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all paper-btn-light"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors duration-200 paper-btn-light"
               >
                 {t('cancel')}
               </button>
@@ -3132,12 +3250,12 @@ export function Admin() {
                 type="button"
                 onClick={() => handleRevertToDraft(storyToRevert)}
                 disabled={revertingStoryId === storyToRevert.id}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 disabled:opacity-50 paper-btn-accent"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center gap-2 disabled:opacity-50 paper-btn-accent"
               >
                 {revertingStoryId === storyToRevert.id ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                 ) : (
-                  <RotateCcw className="w-4 h-4" />
+                  <RotateCcw className="w-4 h-4" strokeWidth={1.75} />
                 )}
                 {t('revertToDraft')}
               </button>
@@ -3148,11 +3266,22 @@ export function Admin() {
 
       {/* Confirmation Modal for Comment Text Deletion */}
       {commentToDeleteText && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="max-w-md w-full rounded-2xl p-6 shadow-2xl space-y-4 paper-card">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
+          onClick={() => {
+            if (!commentActionLoading) setCommentToDeleteText(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Excluir apenas o texto"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl p-6 shadow-2xl space-y-4 paper-card"
+          >
             <div className="flex items-center gap-3 text-blue-600 dark:text-blue-400">
               <div className="p-3 bg-blue-500/10 rounded-full">
-                <XCircle className="w-6 h-6" />
+                <XCircle className="w-6 h-6" strokeWidth={1.75} />
               </div>
               <div>
                 <h3 className="font-serif font-bold text-lg text-[#1A1A1A] dark:text-white">
@@ -3185,7 +3314,7 @@ export function Admin() {
                 type="button"
                 onClick={() => setCommentToDeleteText(null)}
                 disabled={commentActionLoading}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all paper-btn-light"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors duration-200 paper-btn-light"
               >
                 {t('cancel')}
               </button>
@@ -3198,12 +3327,12 @@ export function Admin() {
                   )
                 }
                 disabled={commentActionLoading}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 disabled:opacity-50 paper-btn-accent"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center gap-2 disabled:opacity-50 paper-btn-accent"
               >
                 {commentActionLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                 ) : (
-                  <XCircle className="w-4 h-4" />
+                  <XCircle className="w-4 h-4" strokeWidth={1.75} />
                 )}
                 Apagar Texto
               </button>
@@ -3214,11 +3343,22 @@ export function Admin() {
 
       {/* Confirmation Modal for Entire Comment Deletion */}
       {commentToDeleteAll && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="max-w-md w-full rounded-2xl p-6 shadow-2xl space-y-4 paper-card">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
+          onClick={() => {
+            if (!commentActionLoading) setCommentToDeleteAll(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Excluir avaliação completa"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl p-6 shadow-2xl space-y-4 paper-card"
+          >
             <div className="flex items-center gap-3 text-red-600 dark:text-red-400">
               <div className="p-3 bg-red-500/10 rounded-full">
-                <Trash2 className="w-6 h-6" />
+                <Trash2 className="w-6 h-6" strokeWidth={1.75} />
               </div>
               <div>
                 <h3 className="font-serif font-bold text-lg text-[#1A1A1A] dark:text-white">
@@ -3251,7 +3391,7 @@ export function Admin() {
                 type="button"
                 onClick={() => setCommentToDeleteAll(null)}
                 disabled={commentActionLoading}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all paper-btn-light"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors duration-200 paper-btn-light"
               >
                 {t('cancel')}
               </button>
@@ -3264,12 +3404,12 @@ export function Admin() {
                   )
                 }
                 disabled={commentActionLoading}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 disabled:opacity-50 paper-btn-red"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors duration-200 flex items-center gap-2 disabled:opacity-50 paper-btn-red"
               >
                 {commentActionLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
                 ) : (
-                  <Trash2 className="w-4 h-4" />
+                  <Trash2 className="w-4 h-4" strokeWidth={1.75} />
                 )}
                 {t('yesDelete')}
               </button>

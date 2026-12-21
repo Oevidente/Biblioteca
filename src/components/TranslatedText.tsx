@@ -65,7 +65,7 @@ export function TranslatedText({ text, className }: TranslatedTextProps) {
 
   return (
     <span 
-      className={`${className || ""} transition-opacity duration-300 ${isTranslating ? "opacity-70" : "opacity-100"}`}
+      className={`${className || ""} transition-opacity duration-200 ${isTranslating ? "opacity-70" : "opacity-100"}`}
     >
       {displayedText}
     </span>

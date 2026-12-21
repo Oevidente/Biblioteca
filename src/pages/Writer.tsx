@@ -28,17 +28,17 @@ import {
   Loader2,
   Send,
   CheckCircle2,
-  Heart,
   ChevronLeft,
   ChevronRight,
   GripVertical,
   MessagesSquare,
   FileText,
   Search,
-  Quote,
   Check,
   RefreshCw,
+  X,
 } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   extractDialoguesFromHtml,
   getDialogueStats,
@@ -277,7 +277,9 @@ export function Writer() {
   const [serverVersion, setServerVersion] = useState('');
   const [message, setMessage] = useState('');
   const [messageIsError, setMessageIsError] = useState(false);
-  const [isWriterPanelCollapsed, setIsWriterPanelCollapsed] = useState(false);
+  const [isWriterPanelCollapsed, setIsWriterPanelCollapsed] = useState<boolean>(
+    () => (typeof window !== 'undefined' ? window.innerWidth < 768 : false),
+  );
   const [writerPanelTop, setWriterPanelTop] = useState(96);
   const writerPanelRef = useRef<HTMLElement>(null);
   const storyEditorRef = useRef<StoryEditorHandle>(null);
@@ -355,8 +357,13 @@ export function Writer() {
   } | null>(null);
   const skipPanelToggleRef = useRef(false);
 
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
+
   useEffect(() => {
     const keepWriterPanelInView = () => {
+      setIsDesktopViewport(window.innerWidth >= 768);
       const panelHeight =
         writerPanelRef.current?.getBoundingClientRect().height ?? 240;
       const maxTop = Math.max(12, window.innerHeight - panelHeight - 12);
@@ -736,6 +743,15 @@ export function Writer() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleSave]);
 
+  // Auto-dismiss non-error save feedback cleanly
+  useEffect(() => {
+    if (!message || messageIsError) return;
+    const timer = setTimeout(() => {
+      setMessage('');
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [message, messageIsError]);
+
   const formatTime = (d: Date) => {
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
@@ -819,7 +835,7 @@ export function Writer() {
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center p-8">
-        <Loader2 className="w-8 h-8 animate-spin text-[#1A1A1A]/40 dark:text-white/40" />
+        <Loader2 className="w-8 h-8 animate-spin text-[#1A1A1A]/40 dark:text-white/40" strokeWidth={1.75} />
       </div>
     );
   }
@@ -828,7 +844,7 @@ export function Writer() {
 
   return (
     <div
-      className={`relative w-full max-w-none mx-auto pt-2 pb-0 px-0 animate-in fade-in duration-500 ${
+      className={`relative w-full max-w-none mx-auto pt-2 pb-safe-floating md:pb-6 px-0 animate-in fade-in duration-200 ${
         !isWriterPanelCollapsed && writerTab === 'dialogues'
           ? 'md:pl-[340px]'
           : 'md:pl-[300px]'
@@ -836,72 +852,104 @@ export function Writer() {
     >
       <aside
         ref={writerPanelRef}
-        className="fixed top-24 z-[60] transition-[width] duration-200"
-        style={{
-          width: isWriterPanelCollapsed
-            ? 48
-            : writerTab === 'dialogues'
-              ? 'min(320px, calc(100vw - 24px))'
-              : 'min(280px, calc(100vw - 24px))',
-          left: 'max(12px, calc((100vw - 1400px) / 2 - 4px))',
-          top: writerPanelTop,
-          maxHeight: 'calc(100dvh - 112px)',
-        }}
+        className={
+          isDesktopViewport
+            ? 'fixed top-24 z-[60] transition-transform duration-200'
+            : 'relative z-20 mb-3 w-full'
+        }
+        style={
+          isDesktopViewport
+            ? {
+                width: isWriterPanelCollapsed
+                  ? 48
+                  : writerTab === 'dialogues'
+                    ? 'min(320px, calc(100vw - 24px))'
+                    : 'min(280px, calc(100vw - 24px))',
+                left: 'max(12px, calc((100vw - 1400px) / 2 - 4px))',
+                top: writerPanelTop,
+                maxHeight: 'calc(100dvh - 112px)',
+              }
+            : { maxHeight: '70dvh' }
+        }
       >
         <div
-          className={`max-h-full overflow-y-auto rounded-xl border border-white/10 bg-[#090a0d]/95 shadow-2xl backdrop-blur-xl ${
-            isWriterPanelCollapsed ? 'p-1.5' : 'p-3'
+          className={`max-h-full overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#090a0d]/95 shadow-2xl backdrop-blur-xl ${
+            isWriterPanelCollapsed && isDesktopViewport ? 'p-1.5' : 'p-3'
           }`}
         >
           <div
             className={`flex items-center ${
-              isWriterPanelCollapsed ? 'justify-center' : 'justify-between'
+              isWriterPanelCollapsed && isDesktopViewport
+                ? 'justify-center'
+                : 'justify-between gap-2'
             }`}
           >
-            {!isWriterPanelCollapsed && (
+            {(!isWriterPanelCollapsed || !isDesktopViewport) && (
               <button
                 type="button"
                 onClick={() => navigate('/admin')}
-                className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-xs font-bold uppercase tracking-wider opacity-70 transition-opacity hover:opacity-100"
+                className="flex min-h-[44px] sm:min-h-[36px] min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-xs font-bold uppercase tracking-wider opacity-75 transition-opacity hover:opacity-100"
                 title={t('backToAdmin')}
               >
-                <ArrowLeft className="h-4 w-4 shrink-0" />
+                <ArrowLeft className="h-4 w-4 shrink-0" strokeWidth={1.75} />
                 <span className="truncate">{t('backToAdmin')}</span>
               </button>
             )}
-            <button
-              type="button"
-              onPointerDown={startPanelDrag}
-              onPointerMove={movePanel}
-              onPointerUp={finishPanelDrag}
-              onPointerCancel={finishPanelDrag}
-              onClick={isWriterPanelCollapsed ? toggleWriterPanel : undefined}
-              className={`flex h-9 shrink-0 touch-none items-center justify-center rounded-lg hover:bg-black/5 active:cursor-grabbing dark:hover:bg-white/10 ${
-                isWriterPanelCollapsed ? 'w-9 cursor-grab' : 'w-8 cursor-grab'
-              }`}
-              title={t('moveWriterPanel')}
-              aria-label={t('moveWriterPanel')}
-            >
-              <GripVertical className="h-4 w-4" />
-              {isWriterPanelCollapsed && (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
-            </button>
-            {!isWriterPanelCollapsed && (
+            {isDesktopViewport && (
+              <button
+                type="button"
+                onPointerDown={startPanelDrag}
+                onPointerMove={movePanel}
+                onPointerUp={finishPanelDrag}
+                onPointerCancel={finishPanelDrag}
+                onClick={isWriterPanelCollapsed ? toggleWriterPanel : undefined}
+                className={`flex h-9 shrink-0 touch-none items-center justify-center rounded-lg hover:bg-black/5 active:cursor-grabbing dark:hover:bg-white/10 ${
+                  isWriterPanelCollapsed ? 'w-9 cursor-grab' : 'w-8 cursor-grab'
+                }`}
+                title={t('moveWriterPanel')}
+                aria-label={t('moveWriterPanel')}
+              >
+                <GripVertical className="h-4 w-4" strokeWidth={1.75} />
+                {isWriterPanelCollapsed && (
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                )}
+              </button>
+            )}
+            {(!isWriterPanelCollapsed || !isDesktopViewport) && (
               <button
                 type="button"
                 onClick={toggleWriterPanel}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                title={t('collapseTools')}
-                aria-label={t('collapseTools')}
+                className="flex min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                title={
+                  isWriterPanelCollapsed ? t('expandTools') : t('collapseTools')
+                }
+                aria-label={
+                  isWriterPanelCollapsed ? t('expandTools') : t('collapseTools')
+                }
+                aria-expanded={!isWriterPanelCollapsed}
               >
-                <ChevronLeft className="h-4 w-4" />
+                {isDesktopViewport ? (
+                  <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
+                ) : (
+                  <ChevronRight
+                    className={`h-4 w-4 transition-transform duration-200 ${
+                      isWriterPanelCollapsed ? 'rotate-90' : '-rotate-90'
+                    }`}
+                    strokeWidth={1.75}
+                  />
+                )}
               </button>
             )}
           </div>
 
           {isWriterPanelCollapsed && (
-            <div className="mt-3 flex flex-col items-center gap-2">
+            <div
+              className={
+                isDesktopViewport
+                  ? 'mt-3 flex flex-col items-center gap-2'
+                  : 'mt-2 flex items-center justify-around gap-2 border-t border-white/10 pt-2'
+              }
+            >
               <button
                 type="button"
                 onClick={() => {
@@ -909,14 +957,15 @@ export function Writer() {
                   setIsWriterPanelCollapsed(false);
                 }}
                 className={cn(
-                  'w-8 h-8 flex items-center justify-center rounded-lg transition-colors',
+                  'min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg transition-colors',
                   writerTab === 'story'
                     ? 'bg-white/20 text-white'
                     : 'hover:bg-white/10 text-white/70 hover:text-white',
                 )}
                 title={t('storySettings')}
+                aria-label={t('storySettings')}
               >
-                <FileText className="w-4 h-4" />
+                <FileText className="w-4 h-4" strokeWidth={1.75} />
               </button>
               <button
                 type="button"
@@ -925,14 +974,15 @@ export function Writer() {
                   setIsWriterPanelCollapsed(false);
                 }}
                 className={cn(
-                  'relative w-8 h-8 flex items-center justify-center rounded-lg transition-colors',
+                  'relative min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg transition-colors',
                   writerTab === 'dialogues'
                     ? 'bg-amber-500/30 text-amber-300'
                     : 'hover:bg-white/10 text-amber-400 hover:text-amber-300',
                 )}
                 title={t('dialogues')}
+                aria-label={t('dialogues')}
               >
-                <MessagesSquare className="w-4 h-4" />
+                <MessagesSquare className="w-4 h-4" strokeWidth={1.75} />
                 {allDialogues.length > 0 && (
                   <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-amber-500 text-black text-[9px] font-bold flex items-center justify-center">
                     {allDialogues.length > 99 ? '99+' : allDialogues.length}
@@ -943,10 +993,11 @@ export function Writer() {
                 type="button"
                 onClick={() => handleSave(true)}
                 disabled={isSaving || isAutoSaving || hasDraftConflict}
-                className="w-8 h-8 flex items-center justify-center rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 disabled:opacity-40"
+                className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 disabled:opacity-40 transition-colors"
                 title={t('saveDraft')}
+                aria-label={t('saveDraft')}
               >
-                <Save className="w-4 h-4" />
+                <Save className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
           )}
@@ -958,27 +1009,29 @@ export function Writer() {
                 <button
                   type="button"
                   onClick={() => setWriterTab('story')}
+                  aria-pressed={writerTab === 'story'}
                   className={cn(
-                    'flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-md transition-all',
+                    'flex-1 min-h-[44px] sm:min-h-[32px] flex items-center justify-center gap-1.5 py-1.5 rounded-md transition-colors',
                     writerTab === 'story'
                       ? 'bg-white/20 text-white shadow-xs'
                       : 'text-white/60 hover:text-white',
                   )}
                 >
-                  <FileText className="h-3.5 w-3.5" />
+                  <FileText className="h-3.5 w-3.5" strokeWidth={1.75} />
                   <span>{t('storySettings')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setWriterTab('dialogues')}
+                  aria-pressed={writerTab === 'dialogues'}
                   className={cn(
-                    'flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-md transition-all',
+                    'flex-1 min-h-[44px] sm:min-h-[32px] flex items-center justify-center gap-1.5 py-1.5 rounded-md transition-colors',
                     writerTab === 'dialogues'
                       ? 'bg-amber-500/25 text-amber-300 shadow-xs border border-amber-500/40'
                       : 'text-white/60 hover:text-white',
                   )}
                 >
-                  <MessagesSquare className="h-3.5 w-3.5" />
+                  <MessagesSquare className="h-3.5 w-3.5" strokeWidth={1.75} />
                   <span>{t('dialogues')}</span>
                   {allDialogues.length > 0 && (
                     <span className="ml-1 px-1.5 py-0.2 rounded-full bg-amber-500/30 text-amber-200 text-[9px] font-mono">
@@ -993,14 +1046,14 @@ export function Writer() {
                   <div className="flex min-h-8 items-center gap-2 px-2 text-[10px] font-mono">
                     {isAutoSaving ? (
                       <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" strokeWidth={1.75} />
                         <span className="text-blue-600 dark:text-blue-400">
                           {t('localDraftSaving')}
                         </span>
                       </>
                     ) : hasUnsavedChanges && lastLocalDraftSaveTime ? (
                       <>
-                        <CheckCircle2 className="h-3.5 w-3.5 text-blue-500" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-blue-500" strokeWidth={1.75} />
                         <span className="text-blue-700 dark:text-blue-300">
                           {t('localDraftSavedAt', {
                             time: formatTime(lastLocalDraftSaveTime),
@@ -1009,12 +1062,12 @@ export function Writer() {
                       </>
                     ) : hasUnsavedChanges || hasDraftConflict ? (
                       <>
-                        <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+                        <span className="h-2 w-2 rounded-full bg-blue-500" />
                         <span>{t('localDraftPending')}</span>
                       </>
                     ) : lastFirestoreSaveTime ? (
                       <>
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" strokeWidth={1.75} />
                         <span className="text-emerald-700 dark:text-emerald-400">
                           {t('draftSavedAt', {
                             time: formatTime(lastFirestoreSaveTime),
@@ -1129,13 +1182,13 @@ export function Writer() {
                       type="button"
                       onClick={() => handleSave(true)}
                       disabled={isSaving || isAutoSaving || hasDraftConflict}
-                      className="paper-btn-accent flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-[10px] font-bold uppercase tracking-wider disabled:opacity-50"
+                      className="paper-btn-accent flex min-h-[44px] sm:min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-[10px] font-bold uppercase tracking-wider disabled:opacity-50"
                       title={t('saveDraft')}
                     >
                       {isSaving ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
                       ) : (
-                        <Save className="h-4 w-4" />
+                        <Save className="h-4 w-4" strokeWidth={1.75} />
                       )}
                       <span>{t('saveDraft')}</span>
                     </button>
@@ -1143,13 +1196,13 @@ export function Writer() {
                       type="button"
                       onClick={() => handleSave(false)}
                       disabled={isSaving || isAutoSaving || hasDraftConflict}
-                      className="paper-btn-dark flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-[10px] font-bold uppercase tracking-wider disabled:opacity-50"
+                      className="paper-btn-dark flex min-h-[44px] sm:min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-[10px] font-bold uppercase tracking-wider disabled:opacity-50"
                       title={story.isDraft ? t('publishNow') : t('saveChanges')}
                     >
                       {isSaving ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
                       ) : (
-                        <Send className="h-4 w-4" />
+                        <Send className="h-4 w-4" strokeWidth={1.75} />
                       )}
                       <span>
                         {story.isDraft ? t('publishNow') : t('saveChanges')}
@@ -1191,28 +1244,30 @@ export function Writer() {
                       <button
                         type="button"
                         onClick={() => setDialogueTargetStyle('dash')}
+                        aria-pressed={dialogueTargetStyle === 'dash'}
                         className={cn(
-                          'flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg border text-xs font-bold transition-all',
+                          'flex min-h-[44px] sm:min-h-[36px] items-center justify-center gap-1.5 py-2 px-2 rounded-lg border text-xs font-bold transition-colors',
                           dialogueTargetStyle === 'dash'
                             ? 'bg-amber-500/25 border-amber-500 text-amber-300 shadow-sm'
                             : 'bg-white/5 border-white/10 text-white/70 hover:bg-white/10'
                         )}
                       >
                         <span>— Travessão</span>
-                        {dialogueTargetStyle === 'dash' && <Check className="w-3.5 h-3.5" />}
+                        {dialogueTargetStyle === 'dash' && <Check className="w-3.5 h-3.5" strokeWidth={1.75} />}
                       </button>
                       <button
                         type="button"
                         onClick={() => setDialogueTargetStyle('quotes')}
+                        aria-pressed={dialogueTargetStyle === 'quotes'}
                         className={cn(
-                          'flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg border text-xs font-bold transition-all',
+                          'flex min-h-[44px] sm:min-h-[36px] items-center justify-center gap-1.5 py-2 px-2 rounded-lg border text-xs font-bold transition-colors',
                           dialogueTargetStyle === 'quotes'
                             ? 'bg-amber-500/25 border-amber-500 text-amber-300 shadow-sm'
                             : 'bg-white/5 border-white/10 text-white/70 hover:bg-white/10'
                         )}
                       >
                         <span>“ ” Aspas</span>
-                        {dialogueTargetStyle === 'quotes' && <Check className="w-3.5 h-3.5" />}
+                        {dialogueTargetStyle === 'quotes' && <Check className="w-3.5 h-3.5" strokeWidth={1.75} />}
                       </button>
                     </div>
 
@@ -1221,8 +1276,9 @@ export function Writer() {
                       <button
                         type="button"
                         onClick={() => setDialogueScope('page')}
+                        aria-pressed={dialogueScope === 'page'}
                         className={cn(
-                          'flex-1 py-1 px-1 rounded-md text-center transition-all',
+                          'flex-1 min-h-[44px] sm:min-h-[28px] py-1 px-1 rounded-md text-center transition-colors',
                           dialogueScope === 'page'
                             ? 'bg-white/20 text-white shadow-xs'
                             : 'text-white/60 hover:text-white'
@@ -1233,8 +1289,9 @@ export function Writer() {
                       <button
                         type="button"
                         onClick={() => setDialogueScope('all')}
+                        aria-pressed={dialogueScope === 'all'}
                         className={cn(
-                          'flex-1 py-1 px-1 rounded-md text-center transition-all',
+                          'flex-1 min-h-[44px] sm:min-h-[28px] py-1 px-1 rounded-md text-center transition-colors',
                           dialogueScope === 'all'
                             ? 'bg-white/20 text-white shadow-xs'
                             : 'text-white/60 hover:text-white'
@@ -1248,7 +1305,7 @@ export function Writer() {
                       <select
                         value={selectedDialoguePageIndex}
                         onChange={(e) => setSelectedDialoguePageIndex(Number(e.target.value))}
-                        className="w-full text-xs font-bold rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-white/90 cursor-pointer"
+                        className="w-full min-h-[44px] sm:min-h-[34px] text-xs font-bold rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-white/90 cursor-pointer"
                       >
                         {pages.map((_, pIdx) => {
                           const count = allDialogues.filter((d) => d.pageIndex === pIdx).length;
@@ -1266,9 +1323,9 @@ export function Writer() {
                       type="button"
                       onClick={handleConvertDialogues}
                       disabled={allDialogues.length === 0}
-                      className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 active:scale-[0.98] text-black font-bold text-xs uppercase tracking-wider shadow-md transition-all disabled:opacity-40"
+                      className="w-full min-h-[44px] sm:min-h-[38px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 active:scale-[0.98] text-black font-bold text-xs uppercase tracking-wider shadow-md transition-colors duration-200 disabled:opacity-40"
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
+                      <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.75} />
                       <span>
                         {dialogueScope === 'all'
                           ? t('convertAllDialogues')
@@ -1294,7 +1351,7 @@ export function Writer() {
 
                     {/* Busca */}
                     <div className="relative">
-                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-white/40" />
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-white/40" strokeWidth={1.75} />
                       <input
                         type="text"
                         value={dialogueFilterText}
@@ -1318,7 +1375,7 @@ export function Writer() {
                             key={diag.id}
                             type="button"
                             onClick={() => handleSelectDialogue(diag)}
-                            className="w-full text-left p-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 hover:border-amber-500/40 transition-all group"
+                            className="w-full text-left p-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 hover:border-amber-500/40 transition-colors duration-200 group"
                           >
                             <div className="flex items-center justify-between text-[9px] font-mono mb-1">
                               <span
@@ -1349,55 +1406,125 @@ export function Writer() {
       </aside>
 
       <main className="min-w-0 w-full rounded-xl border border-white/10 bg-[#090a0d] p-2 sm:p-4">
-        {message && (
-          <div
-            role={messageIsError ? 'alert' : 'status'}
-            aria-live={messageIsError ? 'assertive' : 'polite'}
-            className={`mb-3 rounded-xl border p-3 text-center text-sm font-bold animate-in fade-in slide-in-from-top-4 ${
-              messageIsError
-                ? 'border-red-500/30 bg-red-500/10 text-red-800 dark:text-red-300'
-                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-            }`}
-          >
-            {message}
+        {/* Discrete floating save/error feedback — zero layout shift, stays clear of mobile keyboard & primary button */}
+        <AnimatePresence>
+          {message && (
+            <motion.div
+              role={messageIsError ? 'alert' : 'status'}
+              aria-live={messageIsError ? 'assertive' : 'polite'}
+              initial={{ opacity: 0, y: -10, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -10, scale: 0.98 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className={`fixed top-[max(0.75rem,env(safe-area-inset-top))] right-3 left-3 sm:left-auto sm:right-5 sm:max-w-md z-[70] flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs font-bold shadow-2xl backdrop-blur-md ${
+                messageIsError
+                  ? 'border-red-500/40 bg-[#1A0D0E]/95 text-red-200'
+                  : 'border-emerald-500/40 bg-[#0D1A14]/95 text-emerald-200'
+              }`}
+            >
+              <span className="min-w-0 flex-1 leading-snug">{message}</span>
+              <button
+                type="button"
+                onClick={() => setMessage('')}
+                aria-label={t('close')}
+                className="min-w-[44px] min-h-[44px] -my-1 -mr-1.5 flex shrink-0 items-center justify-center rounded-xl opacity-75 hover:opacity-100"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Steady compose status & primary action bar (fixed structure for zero layout jump while typing) */}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2 min-h-[28px]">
+            {isSaving ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-400" strokeWidth={1.75} />
+                <span className="truncate font-semibold text-blue-300">
+                  {t('sending')}
+                </span>
+              </>
+            ) : localDraftSaveFailed ? (
+              <>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-red-400" />
+                <span className="truncate font-semibold text-red-300">
+                  {t('localDraftSaveError')}
+                </span>
+              </>
+            ) : isAutoSaving ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-400" strokeWidth={1.75} />
+                <span className="truncate font-semibold text-blue-300">
+                  {t('localDraftSaving')}
+                </span>
+              </>
+            ) : hasUnsavedChanges && lastLocalDraftSaveTime ? (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-blue-400" strokeWidth={1.75} />
+                <span className="truncate font-semibold text-blue-200">
+                  {t('localDraftSavedAt', {
+                    time: formatTime(lastLocalDraftSaveTime),
+                  })}
+                </span>
+              </>
+            ) : hasUnsavedChanges ? (
+              <>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-blue-400" />
+                <span className="truncate font-semibold opacity-80">
+                  {t('localDraftPending')}
+                </span>
+              </>
+            ) : lastFirestoreSaveTime ? (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" strokeWidth={1.75} />
+                <span className="truncate font-semibold text-emerald-300">
+                  {t('draftSavedAt', {
+                    time: formatTime(lastFirestoreSaveTime),
+                  })}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                <span className="truncate font-semibold opacity-75">
+                  {t('localDraftReady')}
+                </span>
+              </>
+            )}
           </div>
-        )}
-        {hasUnsavedChanges && !hasDraftConflict && (
-          <div className="sticky top-2 z-30 mb-3 flex flex-col gap-3 rounded-xl border border-blue-500/30 bg-[#211b11]/95 p-3 text-sm text-blue-100 shadow-xl backdrop-blur-md sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-start gap-2">
-              <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-blue-400 animate-pulse" />
-              <div className="min-w-0">
-                <p className="font-bold">
-                  {localDraftSaveFailed
-                    ? t('localDraftSaveError')
-                    : isAutoSaving
-                      ? t('localDraftSaving')
-                      : lastLocalDraftSaveTime
-                        ? t('localDraftSavedAt', {
-                            time: formatTime(lastLocalDraftSaveTime),
-                          })
-                        : t('localDraftPending')}
-                </p>
-                <p className="mt-0.5 text-xs opacity-80">
-                  {t('localDraftNotSynced')}
-                </p>
-              </div>
-            </div>
+
+          <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
-              onClick={() => handleSave(story.isDraft ?? true)}
-              disabled={isSaving || isAutoSaving}
-              className="paper-btn-accent flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold disabled:opacity-50"
+              onClick={() => handleSave(true)}
+              disabled={isSaving || isAutoSaving || hasDraftConflict}
+              className="paper-btn-accent flex min-h-[44px] sm:min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-bold uppercase tracking-wider disabled:opacity-45"
+              title={t('saveDraft')}
             >
               {isSaving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
               ) : (
-                <Save className="h-4 w-4" />
+                <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
               )}
-              {story.isDraft ? t('saveDraft') : t('saveChanges')}
+              <span>{t('saveDraft')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSave(false)}
+              disabled={isSaving || isAutoSaving || hasDraftConflict}
+              className="paper-btn-dark flex min-h-[44px] sm:min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-[11px] font-bold uppercase tracking-wider disabled:opacity-45"
+              title={story.isDraft ? t('publishNow') : t('saveChanges')}
+            >
+              {isSaving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
+              ) : (
+                <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
+              )}
+              <span>{story.isDraft ? t('publishNow') : t('saveChanges')}</span>
             </button>
           </div>
-        )}
+        </div>
         {hasDraftConflict && localDraft && (
           <div className="mb-3 flex flex-col gap-3 rounded-xl border border-blue-500/30 bg-blue-500/10 p-4 text-sm text-blue-900 dark:text-blue-200 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -1412,14 +1539,14 @@ export function Writer() {
               <button
                 type="button"
                 onClick={recoverLocalDraft}
-                className="rounded-lg px-3 py-2 text-xs font-bold paper-btn-accent"
+                className="min-h-[44px] sm:min-h-9 rounded-lg px-3.5 py-2 text-xs font-bold paper-btn-accent"
               >
                 {t('recoverWriterDraft')}
               </button>
               <button
                 type="button"
                 onClick={useServerVersion}
-                className="rounded-lg px-3 py-2 text-xs font-bold paper-btn-light"
+                className="min-h-[44px] sm:min-h-9 rounded-lg px-3.5 py-2 text-xs font-bold paper-btn-light"
               >
                 {t('useServerVersion')}
               </button>

@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BookCoverImage } from '../components/BookCoverImage';
 import { getStoryLink } from '../utils/urlUtils';
@@ -11,7 +11,6 @@ import {
   orderBy,
   onSnapshot,
   doc,
-  getDoc,
   setDoc,
   updateDoc,
   getDocs,
@@ -28,12 +27,12 @@ import {
   Clock,
   Library,
   Star,
-  UserCheck,
   ListPlus,
   Download,
   Calendar,
   Plus,
   Trash2,
+  Feather,
 } from 'lucide-react';
 import { useAuth, ADMIN_EMAIL } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -52,7 +51,7 @@ import {
   toggleStoryInPlaylist,
 } from '../lib/playlists';
 import { unlockAchievement } from '../lib/achievements';
-import { Check, Edit3, FolderPlus, X, ExternalLink } from 'lucide-react';
+import { Check, FolderPlus, X } from 'lucide-react';
 import { logUserActivity } from '../lib/social';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -118,6 +117,10 @@ export function Home() {
   const [activeTab, setActiveTab] = useState<
     'library' | 'history' | 'favorites' | 'playlists' | 'offline'
   >('library');
+  const [isNavCompact, setIsNavCompact] = useState(false);
+  const lastScrollYRef = useRef(0);
+  const scrollRafRef = useRef<number | null>(null);
+  const scrollEndTimerRef = useRef<number | null>(null);
 
   // Filters and search
   const [searchQuery, setSearchQuery] = useState('');
@@ -162,6 +165,133 @@ export function Home() {
     onConfirm: () => {},
   });
 
+  useEffect(() => {
+    const hasOpenModal =
+      showCreatePlaylistModal ||
+      Boolean(selectedPlaylistForDetail) ||
+      showAddStoriesToPlaylistModal ||
+      Boolean(storyForPlaylistModal);
+
+    if (!hasOpenModal) return;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || confirmModalConfig.isOpen) return;
+      if (showAddStoriesToPlaylistModal) {
+        setShowAddStoriesToPlaylistModal(false);
+        return;
+      }
+      if (storyForPlaylistModal) {
+        setStoryForPlaylistModal(null);
+        return;
+      }
+      if (selectedPlaylistForDetail) {
+        setSelectedPlaylistForDetail(null);
+        return;
+      }
+      if (showCreatePlaylistModal) {
+        setShowCreatePlaylistModal(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [
+    showCreatePlaylistModal,
+    selectedPlaylistForDetail,
+    showAddStoriesToPlaylistModal,
+    storyForPlaylistModal,
+    confirmModalConfig.isOpen,
+  ]);
+
+  // Mobile floating pill morph: compact on scroll down, expand on scroll up / top / bottom stop
+  useEffect(() => {
+    const mobileQuery = window.matchMedia('(max-width: 767px)');
+    lastScrollYRef.current = window.scrollY;
+
+    const evaluateScroll = () => {
+      scrollRafRef.current = null;
+      if (!mobileQuery.matches) {
+        setIsNavCompact((prev) => (prev ? false : prev));
+        return;
+      }
+
+      const currentY = window.scrollY;
+      const maxScroll = Math.max(
+        0,
+        document.documentElement.scrollHeight - window.innerHeight,
+      );
+      const isAtTop = currentY <= 48;
+      const isAtBottom = maxScroll > 0 && currentY >= maxScroll - 80;
+      const delta = currentY - lastScrollYRef.current;
+
+      if (isAtTop || isAtBottom) {
+        setIsNavCompact((prev) => (prev ? false : prev));
+      } else if (delta > 10 && currentY > 80) {
+        setIsNavCompact((prev) => (prev ? prev : true));
+      } else if (delta < -10) {
+        setIsNavCompact((prev) => (prev ? false : prev));
+      }
+
+      if (Math.abs(delta) > 4 || isAtTop || isAtBottom) {
+        lastScrollYRef.current = currentY;
+      }
+
+      if (scrollEndTimerRef.current !== null) {
+        window.clearTimeout(scrollEndTimerRef.current);
+      }
+      scrollEndTimerRef.current = window.setTimeout(() => {
+        const settledY = window.scrollY;
+        const settledMax = Math.max(
+          0,
+          document.documentElement.scrollHeight - window.innerHeight,
+        );
+        if (settledMax > 0 && settledY >= settledMax - 80) {
+          setIsNavCompact((prev) => (prev ? false : prev));
+        }
+      }, 180);
+    };
+
+    const handleScroll = () => {
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = window.requestAnimationFrame(evaluateScroll);
+    };
+
+    const handleMediaChange = () => {
+      if (!mobileQuery.matches) {
+        setIsNavCompact(false);
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    mobileQuery.addEventListener('change', handleMediaChange);
+
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      mobileQuery.removeEventListener('change', handleMediaChange);
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+      if (scrollEndTimerRef.current !== null) {
+        window.clearTimeout(scrollEndTimerRef.current);
+        scrollEndTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleSelectTab = (
+    tab: 'library' | 'history' | 'favorites' | 'playlists' | 'offline',
+  ) => {
+    setActiveTab(tab);
+    setIsNavCompact(false);
+  };
+
   // Load offline stories
   const loadOfflineData = async () => {
     if (!user) {
@@ -200,8 +330,9 @@ export function Home() {
   }, [user]);
 
   useEffect(() => {
+    if (activeTab !== 'playlists' && !storyForPlaylistModal) return;
     loadPlaylistsData();
-  }, [playlistFilter, user]);
+  }, [playlistFilter, user, activeTab, storyForPlaylistModal]);
 
   // Load stories real-time from Firestore
   useEffect(() => {
@@ -251,41 +382,42 @@ export function Home() {
     return () => unsubscribe();
   }, []);
 
-  // Load user specific favorites and history
+  // Sync user favorites from AuthContext profile (avoids duplicate users/{uid} read)
   useEffect(() => {
-    async function loadUserData() {
-      if (user) {
-        // Load favorites from user profile in Firestore
-        try {
-          const userDocRef = doc(db, 'users', user.uid);
-          const userSnap = await getDoc(userDocRef);
-          if (userSnap.exists()) {
-            const data = userSnap.data();
-            if (Array.isArray(data.favorites)) {
-              setFavorites(data.favorites);
-              localStorage.setItem(
-                `favorites_${user.uid}`,
-                JSON.stringify(data.favorites),
-              );
-            } else {
-              const cachedFavs = localStorage.getItem(`favorites_${user.uid}`);
-              if (cachedFavs) setFavorites(JSON.parse(cachedFavs));
-            }
-          } else {
-            const cachedFavs = localStorage.getItem(`favorites_${user.uid}`);
-            if (cachedFavs) setFavorites(JSON.parse(cachedFavs));
-          }
-        } catch (e) {
-          console.error('Error loading user favorites from Firestore:', e);
-          const cachedFavs = localStorage.getItem(`favorites_${user.uid}`);
-          if (cachedFavs) setFavorites(JSON.parse(cachedFavs));
-        }
+    if (!user) {
+      setFavorites([]);
+      return;
+    }
 
-        // Load progress history from Firestore
+    if (profile?.uid === user.uid && Array.isArray(profile.favorites)) {
+      setFavorites(profile.favorites);
+      try {
+        localStorage.setItem(
+          `favorites_${user.uid}`,
+          JSON.stringify(profile.favorites),
+        );
+      } catch (e) {}
+      return;
+    }
+
+    try {
+      const cachedFavs = localStorage.getItem(`favorites_${user.uid}`);
+      if (cachedFavs) setFavorites(JSON.parse(cachedFavs));
+    } catch (e) {}
+  }, [user, profile?.uid, profile?.favorites]);
+
+  // Load user specific reading history once per user session
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadReadingHistory() {
+      if (user) {
         try {
           const progSnap = await getDocs(
             collection(db, `users/${user.uid}/progress`),
           );
+          if (cancelled) return;
+
           const firestoreHistory: HistoryItem[] = [];
           progSnap.forEach((docSnap) => {
             const data = docSnap.data();
@@ -314,35 +446,36 @@ export function Home() {
             const cachedHist = localStorage.getItem(
               `reading_history_${user.uid}`,
             );
-            if (cachedHist) setHistory(JSON.parse(cachedHist));
+            if (cachedHist && !cancelled) setHistory(JSON.parse(cachedHist));
           }
         } catch (e) {
           console.error(
             'Error loading user reading history from Firestore:',
             e,
           );
+          if (cancelled) return;
           const cachedHist = localStorage.getItem(
             `reading_history_${user.uid}`,
           );
           if (cachedHist) setHistory(JSON.parse(cachedHist));
         }
       } else {
-        setFavorites([]);
         try {
           const cachedHist = localStorage.getItem('reading_history');
-          if (cachedHist) {
-            setHistory(JSON.parse(cachedHist));
-          } else {
-            setHistory([]);
+          if (!cancelled) {
+            setHistory(cachedHist ? JSON.parse(cachedHist) : []);
           }
         } catch (e) {
           console.error('Error loading guest reading history:', e);
-          setHistory([]);
+          if (!cancelled) setHistory([]);
         }
       }
     }
 
-    loadUserData();
+    loadReadingHistory();
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
   const toggleFavorite = async (e: MouseEvent, id: string) => {
@@ -489,31 +622,68 @@ export function Home() {
     ),
   ].slice(0, 16);
 
-  // Filter & Sort stories
-  const filteredStories = stories
+  const isAdminUser =
+    profile?.role === 'admin' ||
+    (user?.email || '').toLowerCase().trim() === ADMIN_EMAIL;
+
+  const isStoryVisible = (story: Story) => {
+    const isScheduledFuture =
+      story.scheduledReleaseAt &&
+      new Date(story.scheduledReleaseAt).getTime() > Date.now();
+    const isAuthor = story.authorUid === user?.uid;
+    return !(isScheduledFuture && !isAdminUser && !isAuthor);
+  };
+
+  // Derive visible stories once for catalog shelf
+  const visibleStories = stories.filter(isStoryVisible);
+
+  // Most recent in-progress reading for logged-in users (hidden when none/logged out)
+  const resumeReading = user
+    ? (() => {
+        const candidate = history.find((item) => {
+          const total = Math.max(1, Number(item.totalPages) || 1);
+          const currentPage = Math.max(0, Number(item.page) || 0);
+          if (total <= 1 || currentPage + 1 >= total) return false;
+          const matched = stories.find((s) => s.id === item.id);
+          if (matched && !isStoryVisible(matched)) return false;
+          return true;
+        });
+        if (!candidate) return null;
+        const matchedStory = stories.find((s) => s.id === candidate.id);
+        const totalPages = Math.max(1, Number(candidate.totalPages) || 1);
+        const pageIndex = Math.min(
+          Math.max(0, Number(candidate.page) || 0),
+          totalPages - 1,
+        );
+        const progress = Math.min(
+          1,
+          Math.max(0.02, (pageIndex + 1) / totalPages),
+        );
+        return {
+          ...candidate,
+          title: matchedStory?.title || candidate.title,
+          coverImage: candidate.coverImage || matchedStory?.coverImage || '',
+          pageIndex,
+          totalPages,
+          progress,
+        };
+      })()
+    : null;
+
+  // Filter & Sort stories for library shelf
+  const filteredStories = visibleStories
     .filter((story) => {
-      const isScheduledFuture =
-        story.scheduledReleaseAt &&
-        new Date(story.scheduledReleaseAt).getTime() > Date.now();
-      const isAdmin =
-        profile?.role === 'admin' ||
-        (user?.email || '').toLowerCase().trim() === ADMIN_EMAIL;
-      const isAuthor = story.authorUid === user?.uid;
-
-      if (isScheduledFuture && !isAdmin && !isAuthor) {
-        return false; // Hide future-scheduled stories from general reader catalog
-      }
-
+      const normalizedQuery = searchQuery.toLowerCase();
       const matchSearch =
-        story.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        story.title.toLowerCase().includes(normalizedQuery) ||
         (story.author &&
-          story.author.toLowerCase().includes(searchQuery.toLowerCase())) ||
+          story.author.toLowerCase().includes(normalizedQuery)) ||
         story.tags.some((t) => {
           const canonical = getCanonicalTag(t);
           const localized = getLocalizedTag(canonical, language);
           return (
-            localized.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            canonical.toLowerCase().includes(searchQuery.toLowerCase())
+            localized.toLowerCase().includes(normalizedQuery) ||
+            canonical.toLowerCase().includes(normalizedQuery)
           );
         });
       const matchGenre =
@@ -530,17 +700,24 @@ export function Home() {
       return 0; // Default is already sorted by recent via Firestore
     });
 
-  const renderSkeletonCard = (i: number) => (
-    <div key={i} className="flex flex-col h-full animate-pulse">
-      <div className="aspect-[2/3] w-full bg-[#EAE8E2] dark:bg-[#2A2A2A] rounded-[22px]"></div>
-      <div className="mt-3 px-1 space-y-2">
-        <div className="h-4 bg-black/10 dark:bg-white/10 rounded w-3/4"></div>
-        <div className="h-3 bg-black/10 dark:bg-white/10 rounded w-1/2"></div>
+  const renderShelfSkeletonCard = (i: number) => (
+    <div key={i} className="flex flex-col h-full opacity-75">
+      <div className="aspect-[2/3] w-full bg-[#EAE8E2] dark:bg-[#2A2A2A] rounded-2xl" />
+      <div className="mt-2 px-0.5 flex-1 flex flex-col justify-between space-y-1.5">
+        <div className="space-y-1.5">
+          <div className="h-3.5 bg-black/10 dark:bg-white/10 rounded w-4/5" />
+          <div className="h-3.5 bg-black/10 dark:bg-white/10 rounded w-3/5" />
+          <div className="h-2.5 bg-black/10 dark:bg-white/10 rounded w-2/3 mt-1" />
+        </div>
+        <div className="flex gap-1 pt-1">
+          <div className="h-3.5 w-10 bg-black/10 dark:bg-white/10 rounded-md" />
+          <div className="h-3.5 w-12 bg-black/10 dark:bg-white/10 rounded-md" />
+        </div>
       </div>
     </div>
   );
 
-  const renderStoryCard = (story: Story) => {
+  const renderStoryCard = (story: Story, index = 99) => {
     const isFav = favorites.includes(story.id);
     const avgRating =
       story.ratingsCount && story.ratingsCount > 0
@@ -554,62 +731,93 @@ export function Home() {
     return (
       <div
         key={story.id}
+        role="button"
+        tabIndex={0}
         onClick={() => navigate(`${getStoryLink(story.id, story.title)}`)}
-        className="group flex flex-col h-full cursor-pointer"
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            navigate(`${getStoryLink(story.id, story.title)}`);
+          }
+        }}
+        className="feed-card-item group flex flex-col h-full cursor-pointer rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
       >
         {/* Cover Image Container */}
-        <div className="relative aspect-[2/3] w-full rounded-[22px] overflow-hidden transition-all duration-300 group-hover:-translate-y-1 paper-card">
+        <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-1 paper-card feed-cover-frame">
           <BookCoverImage
             src={story.coverImage}
             alt={story.title}
             title={story.title}
-            className="w-full h-full object-cover rounded-[22px] transition-transform duration-300 group-hover:scale-105"
+            priority={activeTab === 'library' && index < 6}
+            className="w-full h-full object-cover rounded-2xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105"
           />
 
-          <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 z-10">
+          <div className="absolute top-1.5 right-1.5 sm:top-2 sm:right-2 z-10">
             <button
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (!user) {
-                  window.dispatchEvent(
-                    new CustomEvent('open-auth-modal', {
-                      detail: { mode: 'login' },
-                    }),
-                  );
-                  return;
-                }
-                setStoryForPlaylistModal(story);
-              }}
-              className="p-2 rounded-full text-white paper-glass"
-              title={t('addToPlaylist')}
-            >
-              <ListPlus className="w-3.5 h-3.5" />
-            </button>
-            <button
+              type="button"
               onClick={(e) => toggleFavorite(e, story.id)}
-              className="p-2 rounded-full paper-glass"
+              className="relative w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full paper-glass after:content-[''] after:absolute after:-inset-1.5"
               title={
                 isFav ? 'Remover dos favoritos' : 'Adicionar aos favoritos'
               }
+              aria-label={
+                isFav ? 'Remover dos favoritos' : 'Adicionar aos favoritos'
+              }
+              aria-pressed={isFav}
             >
               <Heart
                 className={cn(
-                  'w-3.5 h-3.5 transition-transform hover:scale-110',
+                  'w-3.5 h-3.5 sm:w-4 sm:h-4 transition-transform duration-200 hover:scale-110',
                   isFav ? 'fill-red-500 text-red-500' : 'text-white',
                 )}
+                strokeWidth={isFav ? 2 : 1.75}
               />
             </button>
           </div>
 
-          <div className="absolute top-2.5 left-2.5 flex items-center gap-1 px-2 py-0.5 rounded-full text-white text-[10px] font-bold paper-glass">
-            <Star className="w-3 h-3 fill-blue-400 text-blue-400" /> {avgRating}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!user) {
+                window.dispatchEvent(
+                  new CustomEvent('open-auth-modal', {
+                    detail: { mode: 'login' },
+                  }),
+                );
+                return;
+              }
+              setStoryForPlaylistModal(story);
+            }}
+            className={cn(
+              "z-10 w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full text-white paper-glass after:content-[''] after:absolute after:-inset-1.5",
+              isScheduledFuture
+                ? 'absolute top-11 right-1.5 sm:top-12 sm:right-2'
+                : 'absolute bottom-1.5 right-1.5 sm:bottom-2 sm:right-2',
+            )}
+            title={t('addToPlaylist')}
+            aria-label={t('addToPlaylist')}
+          >
+            <ListPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={1.75} />
+          </button>
+
+          <div className="absolute top-1.5 left-1.5 sm:top-2 sm:left-2 flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 rounded-full text-white text-[9px] sm:text-[10px] font-bold paper-glass">
+            <Star
+              className={cn(
+                'w-3 h-3 sm:w-3.5 sm:h-3.5 text-blue-400',
+                story.ratingsCount && story.ratingsCount > 0 && 'fill-blue-400',
+              )}
+              strokeWidth={1.75}
+            />{' '}
+            {avgRating}
           </div>
 
           {isScheduledFuture && (
-            <div className="absolute bottom-2.5 left-2.5 right-2.5 text-black px-2.5 py-1 rounded-xl text-[9px] font-bold uppercase tracking-widest flex items-center justify-center gap-1 paper-btn-accent opacity-90 backdrop-blur-md">
-              <Calendar className="w-3 h-3" />
-              <span>
+            <div className="absolute bottom-1.5 left-1.5 right-1.5 text-black px-2 py-1 rounded-xl text-[8px] sm:text-[9px] font-bold uppercase tracking-wider flex items-center justify-center gap-1 paper-btn-accent opacity-90 backdrop-blur-md">
+              <Calendar className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+              <span className="truncate">
                 {t('isScheduledBadge')} (
                 {new Date(story.scheduledReleaseAt!).toLocaleDateString()})
               </span>
@@ -617,14 +825,14 @@ export function Home() {
           )}
         </div>
 
-        {/* Appendix Info Below Image */}
-        <div className="mt-3 px-1 flex-1 flex flex-col justify-between">
+        {/* Appendix Info Below Cover */}
+        <div className="mt-2 px-0.5 flex-1 flex flex-col justify-between">
           <div>
-            <h3 className="font-serif font-bold text-base sm:text-lg line-clamp-2 leading-tight group-hover:opacity-80 transition-opacity">
+            <h3 className="font-serif font-bold text-xs sm:text-sm md:text-base line-clamp-2 leading-snug group-hover:opacity-80 transition-opacity duration-200">
               <TranslatedText text={story.title} />
             </h3>
             {story.author && (
-              <p className="text-[10px] uppercase font-bold tracking-widest opacity-60 mt-1 truncate flex items-center gap-1.5 flex-wrap">
+              <p className="text-[9px] sm:text-[10px] uppercase font-bold tracking-wider opacity-60 mt-1 flex items-center gap-1 flex-wrap leading-tight">
                 <Link
                   to={
                     story.authorUid
@@ -632,13 +840,13 @@ export function Home() {
                       : `/user/${story.author}`
                   }
                   onClick={(e) => e.stopPropagation()}
-                  className="hover:underline hover:opacity-100 transition-opacity inline-flex items-center gap-1"
+                  className="hover:underline hover:opacity-100 transition-opacity inline-flex items-center gap-1 truncate max-w-full"
                 >
                   {t('by')} {story.author}
                 </Link>
-                <span className="w-1 h-1 rounded-full bg-current opacity-40"></span>
-                <span className="flex items-center gap-1">
-                  <Clock className="w-3 h-3" />
+                <span className="w-1 h-1 rounded-full bg-current opacity-40 shrink-0"></span>
+                <span className="inline-flex items-center gap-0.5 whitespace-nowrap">
+                  <Clock className="w-3 h-3 shrink-0" strokeWidth={1.75} />
                   {Math.ceil(
                     (story.wordCount || (story.totalPages || 1) * 250) / 250,
                   )}{' '}
@@ -658,7 +866,7 @@ export function Home() {
               }
               if (pubDateStr) {
                 return (
-                  <p className="text-[8px] font-mono opacity-40 mt-1 uppercase tracking-wider">
+                  <p className="text-[8px] font-mono opacity-40 mt-0.5 uppercase tracking-wider">
                     {t('publishedOn')}{' '}
                     {pubDateStr.split('-').reverse().join('/')}
                   </p>
@@ -674,13 +882,16 @@ export function Home() {
                 new Set(story.tags.map((t) => getCanonicalTag(t))),
               )
                 .map((c) => getLocalizedTag(c, language))
-                .slice(0, 4);
+                .slice(0, 3);
               return (
-                <div className="flex flex-wrap gap-1 mt-2">
-                  {displayTags.map((tag) => (
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {displayTags.map((tag, tagIdx) => (
                     <span
                       key={tag}
-                      className="text-[8px] bg-[#1A1A1A]/5 dark:bg-white/10 text-[#1A1A1A] dark:text-[#F5F5F0] px-2 py-0.5 rounded-md uppercase font-bold tracking-wider"
+                      className={cn(
+                        'text-[8px] bg-[#1A1A1A]/5 dark:bg-white/10 text-[#1A1A1A] dark:text-[#F5F5F0] px-1.5 py-0.5 rounded-md uppercase font-bold tracking-wider',
+                        tagIdx >= 2 && 'hidden sm:inline-block',
+                      )}
                     >
                       {tag}
                     </span>
@@ -694,7 +905,7 @@ export function Home() {
   };
 
   return (
-    <div className="home-page pb-28 md:pb-20">
+    <div className="home-page pb-safe-floating md:pb-20">
       <section className="home-hero relative isolate flex min-h-[310px] items-center overflow-hidden rounded-xl border border-white/10 px-6 py-10 sm:px-10 md:min-h-[350px] md:px-12">
         <div className="home-hero-art" aria-hidden="true" />
         <div className="relative z-10 max-w-xl">
@@ -713,9 +924,67 @@ export function Home() {
         </div>
       </section>
 
+      {/* Slim Continue Reading strip (logged-in users with in-progress reading only) */}
+      {resumeReading && (
+        <section
+          aria-label={t('continueReading')}
+          className="mt-4 paper-card rounded-2xl px-3 py-2 sm:px-4 sm:py-2.5 flex items-center gap-2.5 sm:gap-3.5 animate-fade-in"
+        >
+          <Link
+            to={`${getStoryLink(resumeReading.id, resumeReading.title)}`}
+            className="w-8 sm:w-9 aspect-[2/3] rounded-md overflow-hidden shrink-0 bg-[#EAE8E2] dark:bg-[#2A2A2A] feed-cover-frame focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+          >
+            <BookCoverImage
+              src={resumeReading.coverImage}
+              alt={resumeReading.title}
+              title={resumeReading.title}
+              priority
+              className="w-full h-full object-cover"
+            />
+          </Link>
+
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[9px] font-bold uppercase tracking-widest opacity-55 shrink-0">
+                {t('continueReading')}
+              </span>
+              <span className="text-[9px] font-bold uppercase tracking-wider opacity-45 whitespace-nowrap shrink-0">
+                {t('pageOf', {
+                  page: resumeReading.pageIndex + 1,
+                  total: resumeReading.totalPages,
+                })}
+              </span>
+            </div>
+            <Link
+              to={`${getStoryLink(resumeReading.id, resumeReading.title)}`}
+              className="block font-serif font-bold text-xs sm:text-sm truncate leading-snug hover:opacity-80 transition-opacity duration-200"
+            >
+              <TranslatedText text={resumeReading.title} />
+            </Link>
+            <div
+              className="mt-1 max-w-[160px] h-1 rounded-full bg-black/10 dark:bg-white/15 overflow-hidden"
+              aria-hidden="true"
+            >
+              <div
+                className="h-full w-full origin-left bg-[#1A1A1A] dark:bg-[#F5F5F0] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                style={{ transform: `scaleX(${resumeReading.progress})` }}
+              />
+            </div>
+          </div>
+
+          <Link
+            to={`${getStoryLink(resumeReading.id, resumeReading.title)}`}
+            className="min-h-[44px] px-3 sm:px-4 rounded-full font-bold text-[10px] uppercase tracking-widest paper-btn-dark inline-flex items-center justify-center gap-1.5 shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
+            <span className="hidden sm:inline">{t('continueReading')}</span>
+          </Link>
+        </section>
+      )}
+
       <div
         id="home-library"
-        className="mt-10 flex flex-col lg:flex-row justify-between items-start lg:items-center mb-8 gap-6 scroll-mt-6"
+        className="mt-6 sm:mt-8 flex flex-col lg:flex-row justify-between items-start lg:items-center mb-4 sm:mb-5 gap-4 scroll-mt-6"
       >
         <div>
           <h2 className="text-2xl sm:text-3xl font-serif font-bold tracking-tight">
@@ -732,138 +1001,257 @@ export function Home() {
           </p>
         </div>
 
-        {/* Navigation Tabs - Desktop Inline / Mobile iOS Floating Bottom Bar */}
-        <div className="fixed bottom-3 left-3 right-3 z-40 md:static md:bottom-auto md:left-auto md:right-auto md:w-full lg:w-auto paper-card p-1 sm:p-1.5 rounded-2xl md:rounded-2xl lg:rounded-full shadow-2xl md:shadow-sm grid grid-cols-5 lg:flex lg:justify-start items-center gap-1">
-          <button
-            onClick={() => setActiveTab('library')}
-            className={cn(
-              'flex flex-col md:flex-row items-center justify-center gap-1 md:gap-2 px-2 lg:px-5 py-2 md:py-2.5 rounded-xl md:rounded-full text-[9px] md:text-[10px] uppercase font-bold tracking-wider md:tracking-widest transition-all',
-              activeTab === 'library'
-                ? 'paper-btn-dark'
-                : 'paper-btn-light opacity-60 hover:opacity-100',
-            )}
-            title={t('library')}
-            aria-label={t('library')}
-          >
-            <Library className="w-4 h-4 shrink-0" />
-            <span className="truncate max-w-[55px] md:max-w-[100px] lg:max-w-none text-[8px] md:text-[10px]">
-              {t('library')}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('history')}
-            className={cn(
-              'flex flex-col md:flex-row items-center justify-center gap-1 md:gap-2 px-2 lg:px-5 py-2 md:py-2.5 rounded-xl md:rounded-full text-[9px] md:text-[10px] uppercase font-bold tracking-wider md:tracking-widest transition-all',
-              activeTab === 'history'
-                ? 'paper-btn-dark'
-                : 'paper-btn-light opacity-60 hover:opacity-100',
-            )}
-            title={t('history')}
-            aria-label={t('history')}
-          >
-            <Clock className="w-4 h-4 shrink-0" />
-            <span className="truncate max-w-[55px] md:max-w-[100px] lg:max-w-none text-[8px] md:text-[10px]">
-              {t('history')}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('favorites')}
-            className={cn(
-              'flex flex-col md:flex-row items-center justify-center gap-1 md:gap-2 px-2 lg:px-5 py-2 md:py-2.5 rounded-xl md:rounded-full text-[9px] md:text-[10px] uppercase font-bold tracking-wider md:tracking-widest transition-all',
-              activeTab === 'favorites'
-                ? 'paper-btn-dark'
-                : 'paper-btn-light opacity-60 hover:opacity-100',
-            )}
-            title={t('favorites')}
-            aria-label={t('favorites')}
-          >
-            <Heart className="w-4 h-4 shrink-0" />
-            <span className="truncate max-w-[55px] md:max-w-[100px] lg:max-w-none text-[8px] md:text-[10px]">
-              {t('favorites')}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('playlists')}
-            className={cn(
-              'flex flex-col md:flex-row items-center justify-center gap-1 md:gap-2 px-2 lg:px-5 py-2 md:py-2.5 rounded-xl md:rounded-full text-[9px] md:text-[10px] uppercase font-bold tracking-wider md:tracking-widest transition-all',
-              activeTab === 'playlists'
-                ? 'paper-btn-dark'
-                : 'paper-btn-light opacity-60 hover:opacity-100',
-            )}
-            title={t('playlists')}
-            aria-label={t('playlists')}
-          >
-            <ListPlus className="w-4 h-4 shrink-0" />
-            <span className="truncate max-w-[55px] md:max-w-[100px] lg:max-w-none text-[8px] md:text-[10px]">
-              {t('playlists')}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('offline')}
-            className={cn(
-              'flex flex-col md:flex-row items-center justify-center gap-1 md:gap-2 px-2 lg:px-5 py-2 md:py-2.5 rounded-xl md:rounded-full text-[9px] md:text-[10px] uppercase font-bold tracking-wider md:tracking-widest transition-all',
-              activeTab === 'offline'
-                ? 'paper-btn-dark'
-                : 'paper-btn-light opacity-60 hover:opacity-100',
-            )}
-            title={t('offlineMode')}
-            aria-label={t('offlineMode')}
-          >
-            <Download className="w-4 h-4 shrink-0" />
-            <span className="truncate max-w-[55px] md:max-w-[100px] lg:max-w-none text-[8px] md:text-[10px]">
-              {t('offlineMode')}
-            </span>
-          </button>
-        </div>
+        {/* Navigation Tabs - Desktop Inline / Mobile X-style Floating Pill + Detached Compose Button */}
+        {(() => {
+          const canWrite =
+            profile?.role === 'admin' || profile?.role === 'author';
+          const navItems: {
+            id: 'library' | 'history' | 'favorites' | 'playlists' | 'offline';
+            label: string;
+            Icon: typeof Library;
+            fillWhenActive?: boolean;
+          }[] = [
+            { id: 'library', label: t('library'), Icon: Library },
+            { id: 'history', label: t('history'), Icon: Clock },
+            {
+              id: 'favorites',
+              label: t('favorites'),
+              Icon: Heart,
+              fillWhenActive: true,
+            },
+            { id: 'playlists', label: t('playlists'), Icon: ListPlus },
+            { id: 'offline', label: t('offlineMode'), Icon: Download },
+          ];
+
+          return (
+            <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 sm:left-4 sm:right-4 max-w-md mx-auto z-40 pointer-events-none md:static md:bottom-auto md:left-auto md:right-auto md:max-w-none md:mx-0 md:w-full lg:w-auto md:pointer-events-auto">
+              <div className="relative w-full md:w-auto flex items-center justify-center">
+                <div
+                  className={cn(
+                    'w-full flex items-center justify-center transition-transform duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] md:block md:translate-x-0 md:transition-none',
+                    isNavCompact && canWrite ? '-translate-x-[26px]' : 'translate-x-0',
+                  )}
+                >
+                  <nav
+                    aria-label={t('archive')}
+                    data-compact={isNavCompact ? 'true' : 'false'}
+                    onClick={() => {
+                      if (isNavCompact) setIsNavCompact(false);
+                    }}
+                    className={cn(
+                      'pointer-events-auto w-full mx-auto rounded-full grid grid-cols-5 md:grid-cols-5 lg:flex lg:justify-start items-center transition-transform duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] md:w-full lg:w-auto md:max-w-none md:mx-0 md:p-1.5 md:gap-1 md:transition-none',
+                      // Liquid Glass styling matching André's approved Twitter/X reference
+                      'bg-white/70 dark:bg-[#121214]/75 backdrop-blur-xl border border-white/40 dark:border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.12)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.4)]',
+                      isNavCompact
+                        ? 'max-w-[260px] p-1 gap-0.5'
+                        : 'max-w-full p-1.5 gap-1',
+                    )}
+                  >
+                    {navItems.map(({ id, label, Icon, fillWhenActive }) => {
+                      const isActive = activeTab === id;
+                      const [showTooltip, setShowTooltip] = useState(false);
+                      const timerRef = useRef<number | null>(null);
+
+                      const handleTouchStart = () => {
+                        timerRef.current = window.setTimeout(() => {
+                          setShowTooltip(true);
+                        }, 180);
+                      };
+
+                      const handleTouchEnd = () => {
+                        if (timerRef.current) {
+                          window.clearTimeout(timerRef.current);
+                          timerRef.current = null;
+                        }
+                        setShowTooltip(false);
+                      };
+
+                      return (
+                        <div key={id} className="relative flex justify-center">
+                          {/* Spring Morph Tooltip Balloon on Press/Hold or Hover */}
+                          <div
+                            className={cn(
+                              'absolute -top-11 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider whitespace-nowrap z-50 pointer-events-none transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-md',
+                              'bg-[#1A1A1A] text-[#F5F5F0] dark:bg-[#F5F5F0] dark:text-[#1A1A1A]',
+                              showTooltip || 'group-hover/navitem:opacity-100 group-hover/navitem:scale-100 group-hover/navitem:translate-y-0 opacity-0 scale-75 translate-y-2',
+                            )}
+                            role="tooltip"
+                          >
+                            {label}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleSelectTab(id)}
+                            onMouseEnter={() => setShowTooltip(true)}
+                            onMouseLeave={() => setShowTooltip(false)}
+                            onTouchStart={handleTouchStart}
+                            onTouchEnd={handleTouchEnd}
+                            onTouchCancel={handleTouchEnd}
+                            aria-current={isActive ? 'page' : undefined}
+                            title={label}
+                            aria-label={label}
+                            className={cn(
+                              'group/navitem min-w-[44px] min-h-[44px] sm:min-h-[48px] flex flex-col md:flex-row items-center justify-center md:gap-2 px-1 sm:px-2 lg:px-5 md:py-2.5 md:min-h-[40px] rounded-full text-[9px] md:text-[10px] uppercase font-bold tracking-tight sm:tracking-wider md:tracking-widest relative transition-[background-color,transform,color] duration-200 active:scale-95',
+                              isActive
+                                ? 'bg-[#1A1A1A] text-white dark:bg-[#F5F5F0] dark:text-[#1A1A1A] shadow-sm'
+                                : 'text-[#1A1A1A]/80 dark:text-[#F5F5F0]/80 hover:text-[#1A1A1A] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10',
+                            )}
+                          >
+                            <Icon
+                              className={cn(
+                                'w-5 h-5 md:w-4 md:h-4 shrink-0 transition-transform duration-200 group-hover/navitem:scale-110',
+                                fillWhenActive && isActive && 'fill-current',
+                              )}
+                              strokeWidth={isActive ? 2.25 : 1.75}
+                            />
+                            <span className="hidden md:inline whitespace-nowrap text-[10px]">
+                              {label}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </nav>
+                </div>
+
+                {canWrite && (
+                  <div
+                    className={cn(
+                      'md:hidden pointer-events-auto absolute right-0 transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+                      isNavCompact
+                        ? 'bottom-1/2 translate-y-1/2 opacity-90 hover:opacity-100'
+                        : 'bottom-[calc(100%+0.75rem)] translate-y-0 opacity-95 hover:opacity-100',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => navigate('/admin')}
+                      className={cn(
+                        'w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full shadow-lg transition-transform duration-200 active:scale-95',
+                        // Liquid Glass button matching the pill
+                        'bg-white/80 dark:bg-[#1C1C1E]/85 backdrop-blur-xl border border-white/50 dark:border-white/20 text-[#1A1A1A] dark:text-[#F5F5F0]',
+                      )}
+                      title={t('admin')}
+                      aria-label={`Escrever (${t('admin')})`}
+                    >
+                      <Feather
+                        className="w-[18px] h-[18px] shrink-0"
+                        strokeWidth={1.85}
+                      />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {activeTab === 'library' && (
         <>
-          <div className="mb-8 flex flex-col sm:flex-row gap-4 items-center">
-            <div className="relative w-full sm:flex-1 md:w-96">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-40" />
-              <input
-                type="text"
-                placeholder={t('searchPlaceholder')}
-                value={searchQuery || ''}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 rounded-full focus:outline-none text-xs sm:text-sm paper-card placeholder:text-stone-500/80 dark:placeholder:text-stone-400/80 placeholder:opacity-100"
-              />
+          {/* Compact pill search + horizontal scrollable filter/sort chips */}
+          <div className="mb-4 sm:mb-5 space-y-2">
+            <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+              <div className="relative flex-1 md:max-w-md flex items-center rounded-full paper-card min-h-[44px] focus-within:ring-2 focus-within:ring-[#1A1A1A]/35 dark:focus-within:ring-[#F5F5F0]/35 transition-shadow duration-200">
+                <Search
+                  className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-50 pointer-events-none shrink-0"
+                  strokeWidth={1.85}
+                />
+                <input
+                  type="search"
+                  placeholder={t('searchPlaceholder')}
+                  value={searchQuery || ''}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  aria-label={t('searchPlaceholder')}
+                  className="w-full min-h-[44px] pl-11 pr-11 py-2 bg-transparent rounded-full focus:outline-none text-xs sm:text-sm placeholder:text-stone-500/80 dark:placeholder:text-stone-400/80 placeholder:opacity-100 [&::-webkit-search-cancel-button]:hidden"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label={t('close')}
+                    className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full opacity-60 hover:opacity-100 transition-opacity duration-200"
+                  >
+                    <X className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+                  </button>
+                )}
+              </div>
+
+              <div
+                className="flex items-center gap-2 shrink-0"
+                role="group"
+                aria-label="Ordenar histórias"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSortBy('popular')}
+                  aria-pressed={sortBy === 'popular'}
+                  className={cn(
+                    'min-h-[44px] px-3.5 rounded-full text-[10px] font-bold uppercase tracking-widest whitespace-nowrap shrink-0 transition-colors duration-200',
+                    sortBy === 'popular'
+                      ? 'paper-btn-dark opacity-100'
+                      : 'paper-btn-light opacity-70 hover:opacity-100',
+                  )}
+                >
+                  {t('mostPopular')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSortBy('recent')}
+                  aria-pressed={sortBy === 'recent'}
+                  className={cn(
+                    'min-h-[44px] px-3.5 rounded-full text-[10px] font-bold uppercase tracking-widest whitespace-nowrap shrink-0 transition-colors duration-200',
+                    sortBy === 'recent'
+                      ? 'paper-btn-dark opacity-100'
+                      : 'paper-btn-light opacity-70 hover:opacity-100',
+                  )}
+                >
+                  {t('mostRecent')}
+                </button>
+              </div>
             </div>
 
-            <div className="flex gap-3 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0">
-              <select
-                value={selectedGenre}
-                onChange={(e) => setSelectedGenre(e.target.value)}
-                className="rounded-full px-4 py-3 text-[10px] font-bold uppercase tracking-widest focus:outline-none cursor-pointer paper-card"
-              >
-                {allGenres.map((g) => (
-                  <option key={g} value={g}>
-                    {g === 'All' ? t('any') : getLocalizedTag(g, language)}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
-                className="rounded-full px-4 py-3 text-[10px] font-bold uppercase tracking-widest focus:outline-none cursor-pointer paper-card"
-              >
-                <option value="recent">{t('mostRecent')}</option>
-                <option value="popular">{t('mostPopular')}</option>
-              </select>
+            <div
+              role="group"
+              aria-label="Filtrar por gênero"
+              className="flex items-center gap-1.5 overflow-x-auto py-0.5 -mx-4 px-4 sm:mx-0 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {allGenres.map((g) => {
+                const isSelected = selectedGenre === g;
+                const label =
+                  g === 'All' ? t('any') : getLocalizedTag(g, language);
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setSelectedGenre(g)}
+                    aria-pressed={isSelected}
+                    className={cn(
+                      'min-h-[44px] px-3.5 rounded-full text-[10px] font-bold uppercase tracking-widest whitespace-nowrap shrink-0 transition-colors duration-200',
+                      isSelected
+                        ? 'paper-btn-dark opacity-100'
+                        : 'paper-btn-light opacity-70 hover:opacity-100',
+                    )}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 sm:gap-6">
+          {/* Library bookshelf grid: denser mobile columns with fixed aspect-[2/3] covers */}
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 sm:gap-5">
             {loading && stories.length === 0 ? (
-              [0, 1, 2, 3, 4].map(renderSkeletonCard)
+              [0, 1, 2, 3, 4, 5, 6, 7, 8].map(renderShelfSkeletonCard)
             ) : (
               <>
-                {filteredStories.map(renderStoryCard)}
+                {filteredStories.map((story, idx) => renderStoryCard(story, idx))}
                 {filteredStories.length === 0 && (
-                  <div className="col-span-full text-center py-20 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
-                    {t('noStoriesFound')}
+                  <div className="col-span-full min-h-[220px] flex flex-col items-center justify-center text-center py-14 px-4 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
+                    <Library className="w-6 h-6 opacity-60 mb-2 shrink-0" strokeWidth={1.75} />
+                    <span>{t('noStoriesFound')}</span>
                   </div>
                 )}
               </>
@@ -874,10 +1262,11 @@ export function Home() {
 
       {activeTab === 'favorites' && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 sm:gap-6">
-          {stories.filter((s) => favorites.includes(s.id)).map(renderStoryCard)}
+          {stories.filter((s) => favorites.includes(s.id)).map((story) => renderStoryCard(story))}
           {favorites.length === 0 && (
-            <div className="col-span-full text-center py-20 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
-              {t('noFavoritesFound')}
+            <div className="col-span-full min-h-[240px] flex flex-col items-center justify-center text-center py-16 px-4 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
+              <Heart className="w-6 h-6 opacity-60 mb-2 shrink-0" strokeWidth={1.75} />
+              <span>{t('noFavoritesFound')}</span>
             </div>
           )}
         </div>
@@ -892,20 +1281,22 @@ export function Home() {
             </div>
             {history.length > 0 && (
               <button
+                type="button"
                 onClick={handleClearAllHistory}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider transition-all paper-btn-red"
+                className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 paper-btn-red"
                 title={t('clearHistory')}
                 aria-label={t('clearHistory')}
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                 <span>{t('clearHistory')}</span>
               </button>
             )}
           </div>
 
           {history.length === 0 ? (
-            <div className="text-center py-20 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
-              {t('noHistoryFound')}
+            <div className="min-h-[240px] flex flex-col items-center justify-center text-center py-16 px-4 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
+              <Clock className="w-6 h-6 opacity-60 mb-2 shrink-0" strokeWidth={1.75} />
+              <span>{t('noHistoryFound')}</span>
             </div>
           ) : (
             <div className="space-y-4">
@@ -916,22 +1307,22 @@ export function Home() {
                 return (
                   <div
                     key={`${item.id}-${idx}`}
-                    className="flex items-center justify-between gap-3 sm:gap-6 p-4 rounded-2xl hover:-translate-y-0.5 transition-all group paper-card"
+                    className="flex items-center justify-between gap-3 sm:gap-6 p-4 rounded-2xl hover:-translate-y-0.5 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group paper-card"
                   >
                     <Link
                       to={`${getStoryLink(item.id, item.title)}`}
                       className="flex items-center gap-3 sm:gap-5 flex-1 min-w-0"
                     >
-                      <div className="w-14 sm:w-16 aspect-[2/3] h-auto bg-[#EAE8E2] dark:bg-[#2A2A2A] rounded-lg overflow-hidden shrink-0">
+                      <div className="w-14 sm:w-16 aspect-[2/3] h-auto bg-[#EAE8E2] dark:bg-[#2A2A2A] rounded-lg overflow-hidden shrink-0 feed-cover-frame">
                         <BookCoverImage
                           src={cover}
                           alt={item.title}
                           title={item.title}
-                          className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-opacity"
+                          className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-opacity duration-200"
                         />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <h3 className="font-serif font-bold text-base sm:text-lg truncate group-hover:opacity-80 transition-opacity">
+                        <h3 className="font-serif font-bold text-base sm:text-lg truncate group-hover:opacity-80 transition-opacity duration-200">
                           <TranslatedText text={item.title} />
                         </h3>
                         <div className="flex items-center gap-2 sm:gap-3 mt-1.5 flex-wrap">
@@ -951,17 +1342,18 @@ export function Home() {
                     <div className="flex items-center gap-2 shrink-0">
                       <Link
                         to={`${getStoryLink(item.id, item.title)}`}
-                        className="px-3 sm:px-4 py-2 rounded-full font-bold text-[9px] sm:text-[10px] uppercase tracking-widest paper-btn-dark shrink-0"
+                        className="min-h-[40px] inline-flex items-center px-3 sm:px-4 py-2 rounded-full font-bold text-[9px] sm:text-[10px] uppercase tracking-widest paper-btn-dark shrink-0"
                       >
                         {t('continueReading')}
                       </Link>
                       <button
+                        type="button"
                         onClick={(e) => handleRemoveFromHistory(item.id, e)}
-                        className="p-2 sm:p-2.5 rounded-full transition-all paper-btn-red shrink-0"
+                        className="min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] flex items-center justify-center rounded-full transition-colors duration-200 paper-btn-red shrink-0"
                         title={t('removeFromHistory')}
                         aria-label={t('removeFromHistory')}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                       </button>
                     </div>
                   </div>
@@ -982,8 +1374,9 @@ export function Home() {
               </h2>
               <div className="flex items-center gap-2 mt-2 bg-[#F5F5F0] dark:bg-[#2A2A2A] p-1 rounded-full w-fit">
                 <button
+                  type="button"
                   onClick={() => setPlaylistFilter('mine')}
-                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
+                  className={`min-h-[36px] px-4 py-1.5 rounded-full text-xs font-bold transition-colors duration-200 ${
                     playlistFilter === 'mine'
                       ? 'bg-white dark:bg-[#1A1A1A] shadow-sm opacity-100'
                       : 'opacity-60 hover:opacity-100'
@@ -992,8 +1385,9 @@ export function Home() {
                   {t('myPlaylists') || 'Minhas Playlists'}
                 </button>
                 <button
+                  type="button"
                   onClick={() => setPlaylistFilter('public')}
-                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
+                  className={`min-h-[36px] px-4 py-1.5 rounded-full text-xs font-bold transition-colors duration-200 ${
                     playlistFilter === 'public'
                       ? 'bg-white dark:bg-[#1A1A1A] shadow-sm opacity-100'
                       : 'opacity-60 hover:opacity-100'
@@ -1004,6 +1398,7 @@ export function Home() {
               </div>
             </div>
             <button
+              type="button"
               onClick={() => {
                 if (!user) {
                   window.dispatchEvent(
@@ -1015,17 +1410,18 @@ export function Home() {
                 }
                 setShowCreatePlaylistModal(true);
               }}
-              className="flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-widest paper-btn-dark"
+              className="min-h-[44px] flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-widest paper-btn-dark"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4 shrink-0" strokeWidth={1.75} />
               <span>{t('createPlaylist')}</span>
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {playlists.length === 0 ? (
-              <div className="col-span-full text-center py-16 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
-                {t('emptyPlaylist')}
+              <div className="col-span-full min-h-[240px] flex flex-col items-center justify-center text-center py-16 px-4 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl">
+                <ListPlus className="w-6 h-6 opacity-60 mb-2 shrink-0" strokeWidth={1.75} />
+                <span>{t('emptyPlaylist')}</span>
               </div>
             ) : (
               playlists.map((pl) => {
@@ -1035,12 +1431,12 @@ export function Home() {
                 return (
                   <div
                     key={pl.id}
-                    className="p-5 rounded-2xl space-y-4 flex flex-col justify-between hover:-translate-y-0.5 transition-all paper-card"
+                    className="p-5 rounded-2xl space-y-4 flex flex-col justify-between hover:-translate-y-0.5 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] paper-card"
                   >
                     <div className="space-y-3">
                       <div className="flex justify-between items-start gap-2">
-                        <div>
-                          <h3 className="font-serif font-bold text-lg leading-tight">
+                        <div className="min-w-0">
+                          <h3 className="font-serif font-bold text-lg leading-tight truncate">
                             {pl.title}
                           </h3>
                           <p className="text-xs opacity-60 line-clamp-2 mt-1">
@@ -1061,7 +1457,7 @@ export function Home() {
                           {plStories.slice(0, 4).map((s) => (
                             <div
                               key={s.id}
-                              className="w-12 aspect-[2/3] rounded-lg overflow-hidden shrink-0 shadow-sm paper-card"
+                              className="w-12 aspect-[2/3] rounded-lg overflow-hidden shrink-0 shadow-sm paper-card feed-cover-frame"
                             >
                               <BookCoverImage
                                 src={s.coverImage}
@@ -1072,7 +1468,7 @@ export function Home() {
                             </div>
                           ))}
                           {plStories.length > 4 && (
-                            <div className="w-12 aspect-[2/3] rounded-lg flex items-center justify-center text-[10px] font-bold opacity-60 shrink-0 paper-card">
+                            <div className="w-12 aspect-[2/3] rounded-lg flex items-center justify-center text-[10px] font-bold opacity-60 shrink-0 paper-card feed-cover-frame">
                               +{plStories.length - 4}
                             </div>
                           )}
@@ -1086,20 +1482,21 @@ export function Home() {
 
                     <div className="pt-3 border-t border-black/5 dark:border-white/5 space-y-2">
                       <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider opacity-60">
-                        <span>
+                        <span className="truncate">
                           {t('by')} {pl.userName || t('defaultReaderName')}
                         </span>
-                        <span>
+                        <span className="shrink-0">
                           {new Date(pl.createdAt).toLocaleDateString()}
                         </span>
                       </div>
 
                       <div className="flex gap-2 pt-1">
                         <button
+                          type="button"
                           onClick={() => setSelectedPlaylistForDetail(pl)}
-                          className="flex-1 py-2 px-3 rounded-xl text-[10px] font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 paper-btn-dark"
+                          className="min-h-[40px] flex-1 py-2 px-3 rounded-xl text-[10px] font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 paper-btn-dark"
                         >
-                          <FolderPlus className="w-3.5 h-3.5" />
+                          <FolderPlus className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                           <span>
                             {user?.uid === pl.userId
                               ? t('managePlaylist')
@@ -1108,6 +1505,7 @@ export function Home() {
                         </button>
                         {user?.uid === pl.userId && (
                           <button
+                            type="button"
                             onClick={() => {
                               setConfirmModalConfig({
                                 isOpen: true,
@@ -1120,10 +1518,11 @@ export function Home() {
                                 },
                               });
                             }}
-                            className="p-2 rounded-xl transition-colors paper-btn-red"
+                            className="min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-xl transition-colors duration-200 paper-btn-red shrink-0"
                             title={t('deletePlaylist') || 'Excluir Playlist'}
+                            aria-label={t('deletePlaylist') || 'Excluir Playlist'}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                           </button>
                         )}
                       </div>
@@ -1148,8 +1547,9 @@ export function Home() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {offlineStories.length === 0 ? (
-              <div className="col-span-full text-center py-16 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl px-4">
-                {t('noOfflineStories')}
+              <div className="col-span-full min-h-[240px] flex flex-col items-center justify-center text-center py-16 opacity-50 font-serif border border-dashed border-[#1A1A1A]/20 dark:border-white/20 rounded-2xl px-4">
+                <Download className="w-6 h-6 opacity-60 mb-2 shrink-0" strokeWidth={1.75} />
+                <span>{t('noOfflineStories')}</span>
               </div>
             ) : (
               offlineStories.map((item) => (
@@ -1157,7 +1557,7 @@ export function Home() {
                   key={item.id}
                   className="p-4 rounded-2xl flex items-center gap-4 paper-card"
                 >
-                  <div className="w-16 aspect-[2/3] bg-[#EAE8E2] dark:bg-[#2A2A2A] rounded-xl overflow-hidden shrink-0">
+                  <div className="w-16 aspect-[2/3] bg-[#EAE8E2] dark:bg-[#2A2A2A] rounded-xl overflow-hidden shrink-0 feed-cover-frame">
                     <BookCoverImage
                       src={item.coverImage}
                       alt={item.title}
@@ -1175,19 +1575,21 @@ export function Home() {
                     <div className="flex items-center gap-2 mt-3">
                       <Link
                         to={`${getStoryLink(item.id, item.title)}`}
-                        className="px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-widest paper-btn-dark"
+                        className="min-h-[36px] inline-flex items-center px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-widest paper-btn-dark"
                       >
                         {t('readOffline')}
                       </Link>
                       <button
+                        type="button"
                         onClick={async () => {
                           await removeOfflineStory(item.id);
                           await loadOfflineData();
                         }}
-                        className="p-1.5 rounded-full transition-all paper-btn-red"
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center p-1.5 rounded-full transition-colors duration-200 paper-btn-red shrink-0"
                         title={t('removeOffline')}
+                        aria-label={t('removeOffline')}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                       </button>
                     </div>
                   </div>
@@ -1200,11 +1602,30 @@ export function Home() {
 
       {/* CREATE PLAYLIST MODAL */}
       {showCreatePlaylistModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('createPlaylist')}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowCreatePlaylistModal(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in"
+        >
           <div className="w-full max-w-md rounded-2xl p-6 space-y-4 paper-card">
-            <h3 className="font-serif font-bold text-xl">
-              {t('createPlaylist')}
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-serif font-bold text-xl">
+                {t('createPlaylist')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreatePlaylistModal(false)}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition-colors duration-200"
+                aria-label={t('cancel')}
+                title={t('cancel')}
+              >
+                <X className="w-5 h-5" strokeWidth={1.75} />
+              </button>
+            </div>
 
             <div>
               <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
@@ -1249,12 +1670,14 @@ export function Home() {
 
             <div className="flex justify-end gap-3 pt-2">
               <button
+                type="button"
                 onClick={() => setShowCreatePlaylistModal(false)}
-                className="px-4 py-2 rounded-full text-xs font-bold uppercase tracking-widest paper-btn-light"
+                className="min-h-[40px] px-4 py-2 rounded-full text-xs font-bold uppercase tracking-widest paper-btn-light"
               >
                 {t('cancel')}
               </button>
               <button
+                type="button"
                 onClick={async () => {
                   if (!newPlaylistTitle.trim()) return;
                   const newPl: ReadingList = {
@@ -1293,7 +1716,7 @@ export function Home() {
                   setShowCreatePlaylistModal(false);
                   await loadPlaylistsData();
                 }}
-                className="px-5 py-2 rounded-full text-xs font-bold uppercase tracking-widest paper-btn-dark"
+                className="min-h-[40px] px-5 py-2 rounded-full text-xs font-bold uppercase tracking-widest paper-btn-dark"
               >
                 {t('saveChanges')}
               </button>
@@ -1304,11 +1727,19 @@ export function Home() {
 
       {/* PLAYLIST DETAIL / MANAGE MODAL */}
       {selectedPlaylistForDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={selectedPlaylistForDetail.title}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedPlaylistForDetail(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in"
+        >
           <div className="bg-white dark:bg-[#1A1A1A] w-full max-w-2xl rounded-2xl p-6 shadow-2xl border border-black/10 dark:border-white/10 space-y-6 max-h-[90vh] flex flex-col">
             {/* Header */}
             <div className="flex justify-between items-start pb-4 border-b border-black/10 dark:border-white/10">
-              <div>
+              <div className="min-w-0 pr-2">
                 <span className="text-[9px] bg-blue-500/10 text-blue-600 dark:text-blue-300 px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider">
                   Playlist
                 </span>
@@ -1327,10 +1758,13 @@ export function Home() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedPlaylistForDetail(null)}
-                className="p-2 rounded-full hover:bg-black/10 dark:hover:bg-white/10"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition-colors duration-200 shrink-0"
+                aria-label="Fechar"
+                title="Fechar"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" strokeWidth={1.75} />
               </button>
             </div>
 
@@ -1342,13 +1776,14 @@ export function Home() {
               </h3>
               {user?.uid === selectedPlaylistForDetail.userId && (
                 <button
+                  type="button"
                   onClick={() => {
                     setPlaylistPickerSearch('');
                     setShowAddStoriesToPlaylistModal(true);
                   }}
-                  className="bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-sm"
+                  className="min-h-[40px] bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-sm"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                   <span>{t('addStories')}</span>
                 </button>
               )}
@@ -1357,19 +1792,20 @@ export function Home() {
             {/* Stories List inside Playlist */}
             <div className="flex-1 overflow-y-auto space-y-3 pr-1 custom-scrollbar min-h-[200px]">
               {selectedPlaylistForDetail.storyIds.length === 0 ? (
-                <div className="text-center py-12 border border-dashed border-black/10 dark:border-white/10 rounded-xl space-y-3">
+                <div className="min-h-[200px] flex flex-col items-center justify-center text-center py-12 border border-dashed border-black/10 dark:border-white/10 rounded-xl space-y-3">
                   <p className="text-sm opacity-60 font-serif">
                     {t('emptyPlaylist')}
                   </p>
                   {user?.uid === selectedPlaylistForDetail.userId && (
                     <button
+                      type="button"
                       onClick={() => {
                         setPlaylistPickerSearch('');
                         setShowAddStoriesToPlaylistModal(true);
                       }}
-                      className="bg-blue-600 text-white px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider inline-flex items-center gap-1.5"
+                      className="min-h-[40px] bg-blue-600 text-white px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider inline-flex items-center gap-1.5"
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                       <span>{t('addStoriesNow')}</span>
                     </button>
                   )}
@@ -1404,13 +1840,15 @@ export function Home() {
                       <div className="flex items-center gap-2 shrink-0">
                         <Link
                           to={`${getStoryLink(s.id, s.title)}`}
-                          className="p-2 bg-black/10 dark:bg-white/10 hover:bg-black/20 rounded-lg text-xs font-bold flex items-center gap-1"
+                          className="min-w-[40px] min-h-[40px] p-2 bg-black/10 dark:bg-white/10 hover:bg-black/20 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-colors duration-200"
                           title="Ler História"
+                          aria-label={`Ler ${s.title}`}
                         >
-                          <BookOpen className="w-3.5 h-3.5" />
+                          <BookOpen className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                         </Link>
                         {user?.uid === selectedPlaylistForDetail.userId && (
                           <button
+                            type="button"
                             onClick={async () => {
                               const updated = await toggleStoryInPlaylist(
                                 selectedPlaylistForDetail,
@@ -1419,10 +1857,11 @@ export function Home() {
                               setSelectedPlaylistForDetail(updated);
                               await loadPlaylistsData();
                             }}
-                            className="p-2 text-red-500 hover:bg-red-500/10 rounded-lg text-xs font-bold"
+                            className="min-w-[40px] min-h-[40px] p-2 text-red-500 hover:bg-red-500/10 rounded-lg text-xs font-bold flex items-center justify-center transition-colors duration-200"
                             title="Remover desta playlist"
+                            aria-label={`Remover ${s.title} desta playlist`}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                           </button>
                         )}
                       </div>
@@ -1436,6 +1875,7 @@ export function Home() {
               <div>
                 {user?.uid === selectedPlaylistForDetail.userId && (
                   <button
+                    type="button"
                     onClick={() => {
                       setConfirmModalConfig({
                         isOpen: true,
@@ -1448,16 +1888,17 @@ export function Home() {
                         },
                       });
                     }}
-                    className="text-xs text-red-500 font-bold uppercase tracking-wider flex items-center gap-1 hover:underline"
+                    className="min-h-[40px] text-xs text-red-500 font-bold uppercase tracking-wider flex items-center gap-1.5 hover:underline"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                     <span>{t('deletePlaylist')}</span>
                   </button>
                 )}
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedPlaylistForDetail(null)}
-                className="bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-6 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest"
+                className="min-h-[40px] bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-6 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest"
               >
                 Concluído
               </button>
@@ -1468,34 +1909,50 @@ export function Home() {
 
       {/* STORY PICKER MODAL (Inside Playlist Detail) */}
       {showAddStoriesToPlaylistModal && selectedPlaylistForDetail && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('selectStoriesToAdd')}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowAddStoriesToPlaylistModal(false);
+            }
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in"
+        >
           <div className="bg-white dark:bg-[#1A1A1A] w-full max-w-lg rounded-2xl p-6 shadow-2xl border border-black/10 dark:border-white/10 space-y-4 max-h-[85vh] flex flex-col">
             <div className="flex justify-between items-center pb-2 border-b border-black/10 dark:border-white/10">
-              <div>
+              <div className="min-w-0 pr-2">
                 <h3 className="font-serif font-bold text-lg">
                   {t('selectStoriesToAdd')}
                 </h3>
-                <p className="text-[11px] opacity-60">
+                <p className="text-[11px] opacity-60 truncate">
                   {selectedPlaylistForDetail.title}
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setShowAddStoriesToPlaylistModal(false)}
-                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-200 shrink-0"
+                aria-label="Fechar"
+                title="Fechar"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" strokeWidth={1.75} />
               </button>
             </div>
 
             {/* Search Input */}
             <div className="relative">
-              <Search className="w-4 h-4 absolute left-3 top-3 opacity-40" />
+              <Search
+                className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-40 shrink-0"
+                strokeWidth={1.75}
+              />
               <input
                 type="text"
                 value={playlistPickerSearch || ''}
                 onChange={(e) => setPlaylistPickerSearch(e.target.value)}
                 placeholder="Buscar histórias por título ou autor..."
-                className="w-full pl-9 pr-3 py-2 text-xs bg-[#F5F5F0] dark:bg-[#0A0A0A] border border-black/10 dark:border-white/10 rounded-xl focus:outline-none"
+                className="w-full pl-9 pr-3 py-2.5 text-xs bg-[#F5F5F0] dark:bg-[#0A0A0A] border border-black/10 dark:border-white/10 rounded-xl focus:outline-none"
               />
             </div>
 
@@ -1535,6 +1992,7 @@ export function Home() {
                         </p>
                       </div>
                       <button
+                        type="button"
                         onClick={async () => {
                           const updated = await toggleStoryInPlaylist(
                             selectedPlaylistForDetail,
@@ -1544,7 +2002,7 @@ export function Home() {
                           await loadPlaylistsData();
                         }}
                         className={cn(
-                          'px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-1 shrink-0',
+                          'min-h-[36px] px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 flex items-center gap-1 shrink-0',
                           isIncluded
                             ? 'bg-emerald-500 text-white shadow-sm'
                             : 'bg-black/10 dark:bg-white/10 hover:bg-black/20 text-black dark:text-white',
@@ -1552,12 +2010,12 @@ export function Home() {
                       >
                         {isIncluded ? (
                           <>
-                            <Check className="w-3 h-3" />
+                            <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                             <span>{t('included')}</span>
                           </>
                         ) : (
                           <>
-                            <Plus className="w-3 h-3" />
+                            <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                             <span>{t('include')}</span>
                           </>
                         )}
@@ -1569,8 +2027,9 @@ export function Home() {
 
             <div className="pt-2 border-t border-black/10 dark:border-white/10 flex justify-end">
               <button
+                type="button"
                 onClick={() => setShowAddStoriesToPlaylistModal(false)}
-                className="bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-5 py-2 rounded-full text-xs font-bold uppercase tracking-widest"
+                className="min-h-[40px] bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-5 py-2 rounded-full text-xs font-bold uppercase tracking-widest"
               >
                 Concluído
               </button>
@@ -1581,12 +2040,20 @@ export function Home() {
 
       {/* STORY CARD -> PLAYLIST SELECTOR MODAL */}
       {storyForPlaylistModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('addToPlaylist')}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setStoryForPlaylistModal(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in"
+        >
           <div className="bg-white dark:bg-[#1A1A1A] w-full max-w-md rounded-2xl p-6 shadow-2xl border border-black/10 dark:border-white/10 space-y-4">
             <div className="flex justify-between items-center pb-2 border-b border-black/5 dark:border-white/5">
-              <div>
+              <div className="min-w-0 pr-2">
                 <h3 className="font-serif font-bold text-lg flex items-center gap-2">
-                  <ListPlus className="w-5 h-5 text-blue-500" />
+                  <ListPlus className="w-5 h-5 text-blue-500 shrink-0" strokeWidth={1.75} />
                   <span>{t('addToPlaylist')}</span>
                 </h3>
                 <p className="text-[11px] opacity-60 truncate max-w-[280px]">
@@ -1594,10 +2061,13 @@ export function Home() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setStoryForPlaylistModal(null)}
-                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-200 shrink-0"
+                aria-label="Fechar"
+                title="Fechar"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" strokeWidth={1.75} />
               </button>
             </div>
 
@@ -1629,6 +2099,7 @@ export function Home() {
                         </p>
                       </div>
                       <button
+                        type="button"
                         onClick={async () => {
                           const updated = await toggleStoryInPlaylist(
                             pl,
@@ -1641,7 +2112,7 @@ export function Home() {
                           );
                         }}
                         className={cn(
-                          'px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-1 shrink-0',
+                          'min-h-[36px] px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors duration-200 flex items-center gap-1 shrink-0',
                           inPlaylist
                             ? 'bg-emerald-500 text-white shadow-sm'
                             : 'bg-black/10 dark:bg-white/10 hover:bg-black/20 text-black dark:text-white',
@@ -1649,12 +2120,12 @@ export function Home() {
                       >
                         {inPlaylist ? (
                           <>
-                            <Check className="w-3 h-3" />
+                            <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                             <span>{t('remove')}</span>
                           </>
                         ) : (
                           <>
-                            <Plus className="w-3 h-3" />
+                            <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                             <span>{t('add')}</span>
                           </>
                         )}
@@ -1676,9 +2147,10 @@ export function Home() {
                   value={newPlaylistTitle || ''}
                   onChange={(e) => setNewPlaylistTitle(e.target.value)}
                   placeholder="Nome da nova playlist..."
-                  className="flex-1 p-2 text-xs bg-[#F5F5F0] dark:bg-[#0A0A0A] border border-black/10 dark:border-white/10 rounded-xl focus:outline-none"
+                  className="flex-1 p-2.5 text-xs bg-[#F5F5F0] dark:bg-[#0A0A0A] border border-black/10 dark:border-white/10 rounded-xl focus:outline-none"
                 />
                 <button
+                  type="button"
                   onClick={async () => {
                     if (!newPlaylistTitle.trim()) return;
                     const newPl: ReadingList = {
@@ -1715,7 +2187,7 @@ export function Home() {
                     setNewPlaylistTitle('');
                     await loadPlaylistsData();
                   }}
-                  className="bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider shrink-0"
+                  className="min-h-[40px] bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider shrink-0"
                 >
                   Criar & {t('include')}
                 </button>
@@ -1724,8 +2196,9 @@ export function Home() {
 
             <div className="flex justify-end pt-2">
               <button
+                type="button"
                 onClick={() => setStoryForPlaylistModal(null)}
-                className="bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-5 py-2 rounded-full text-xs font-bold uppercase tracking-widest"
+                className="min-h-[40px] bg-[#1A1A1A] dark:bg-[#F5F5F0] text-white dark:text-[#1A1A1A] px-5 py-2 rounded-full text-xs font-bold uppercase tracking-widest"
               >
                 Concluído
               </button>

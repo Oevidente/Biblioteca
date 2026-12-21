@@ -6,6 +6,7 @@ interface StoryContentProps {
   readerMode: 'dark' | 'light';
   fontFamily: 'serif' | 'sans' | 'opendyslexic';
   lineSpacing: 'compact' | 'relaxed' | 'loose';
+  marginSize?: 'narrow' | 'normal' | 'wide';
   enableLightbox?: boolean;
 }
 
@@ -14,6 +15,7 @@ export function StoryContent({
   readerMode,
   fontFamily,
   lineSpacing,
+  marginSize = 'normal',
   enableLightbox = true,
 }: StoryContentProps) {
   const [lightboxState, setLightboxState] = useState<{
@@ -38,6 +40,12 @@ export function StoryContent({
       : lineSpacing === 'loose'
         ? 'prose-p:leading-[2.2]'
         : 'prose-p:leading-[1.8]';
+  const marginClass =
+    marginSize === 'narrow'
+      ? 'max-w-[74ch]'
+      : marginSize === 'wide'
+        ? 'max-w-[54ch] px-1 sm:px-4'
+        : 'max-w-[65ch]';
 
   // Otimização para celular: injeta loading="lazy" e decoding="async" em todas as <img>
   // para descarregar o uso de GPU/memória e garantir rolagem ultra fluida mesmo com várias imagens
@@ -96,7 +104,7 @@ export function StoryContent({
     <>
       <div
         onClick={handleContainerClick}
-        className={`prose prose-lg prose-neutral mx-auto prose-p:mb-6 prose-p:text-base sm:prose-p:text-lg prose-headings:tracking-tight break-words story-content-optimized ${
+        className={`prose prose-lg prose-neutral mx-auto ${marginClass} prose-p:mb-6 prose-p:text-base sm:prose-p:text-lg prose-headings:tracking-tight break-words story-content-optimized ${
           readerMode === 'dark'
             ? 'dark:prose-invert text-[#F5F5F0]'
             : 'text-[#1A1A1A]'

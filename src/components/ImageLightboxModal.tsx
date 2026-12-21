@@ -247,9 +247,9 @@ export function ImageLightboxModal({
                 disabled={zoom <= 1}
                 title={t('zoomOut')}
                 aria-label={t('zoomOut')}
-                className="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white/90 disabled:opacity-30 disabled:pointer-events-none transition-all border border-white/10"
+                className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-10 sm:h-10 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white/90 disabled:opacity-30 disabled:pointer-events-none transition-[background-color,opacity,transform] duration-200 border border-white/10"
               >
-                <ZoomOut className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+                <ZoomOut className="w-4 h-4 sm:w-4.5 sm:h-4.5" strokeWidth={1.75} />
               </button>
 
               {/* Reset Zoom */}
@@ -259,9 +259,9 @@ export function ImageLightboxModal({
                 disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
                 title={t('resetZoom')}
                 aria-label={t('resetZoom')}
-                className="px-2.5 h-9 sm:h-10 flex items-center justify-center gap-1 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white/90 text-xs font-medium disabled:opacity-30 disabled:pointer-events-none transition-all border border-white/10"
+                className="px-2.5 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:h-10 flex items-center justify-center gap-1 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white/90 text-xs font-medium disabled:opacity-30 disabled:pointer-events-none transition-[background-color,opacity,transform] duration-200 border border-white/10"
               >
-                <Maximize2 className="w-3.5 h-3.5" />
+                <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                 <span className="hidden sm:inline">{Math.round(zoom * 100)}%</span>
               </button>
 
@@ -272,9 +272,9 @@ export function ImageLightboxModal({
                 disabled={zoom >= 3}
                 title={t('zoomIn')}
                 aria-label={t('zoomIn')}
-                className="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white/90 disabled:opacity-30 disabled:pointer-events-none transition-all border border-white/10"
+                className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-10 sm:h-10 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white/90 disabled:opacity-30 disabled:pointer-events-none transition-[background-color,opacity,transform] duration-200 border border-white/10"
               >
-                <ZoomIn className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+                <ZoomIn className="w-4 h-4 sm:w-4.5 sm:h-4.5" strokeWidth={1.75} />
               </button>
 
               <div className="w-px h-5 bg-white/15 mx-1" />
@@ -285,9 +285,9 @@ export function ImageLightboxModal({
                 onClick={onClose}
                 title={t('closeImage')}
                 aria-label={t('closeImage')}
-                className="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-full bg-white/15 hover:bg-red-500/80 active:scale-95 text-white transition-all shadow-md border border-white/20 ml-1"
+                className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-10 sm:h-10 flex items-center justify-center rounded-full bg-white/15 hover:bg-red-500/80 active:scale-95 text-white transition-[background-color,opacity,transform] duration-200 shadow-md border border-white/20 ml-1"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" strokeWidth={1.75} />
               </button>
             </div>
           </div>
@@ -302,9 +302,9 @@ export function ImageLightboxModal({
               }}
               title={t('prevImage')}
               aria-label={t('prevImage')}
-              className="absolute left-3 sm:left-6 z-20 w-11 h-11 sm:w-13 sm:h-13 flex items-center justify-center rounded-full bg-black/40 hover:bg-white/20 active:scale-95 text-white/90 hover:text-white transition-all backdrop-blur-md border border-white/15 shadow-xl"
+              className="absolute left-3 sm:left-6 z-20 w-11 h-11 sm:w-13 sm:h-13 flex items-center justify-center rounded-full bg-black/40 hover:bg-white/20 active:scale-95 text-white/90 hover:text-white transition-[background-color,opacity,transform] duration-200 backdrop-blur-md border border-white/15 shadow-xl"
             >
-              <ChevronLeft className="w-6 h-6 sm:w-7 sm:h-7" />
+              <ChevronLeft className="w-6 h-6 sm:w-7 sm:h-7" strokeWidth={1.75} />
             </button>
           )}
 
@@ -328,9 +328,10 @@ export function ImageLightboxModal({
                 opacity: 1,
               }}
               exit={{ scale: 0.95, opacity: 0 }}
-              transition={{ duration: 0.18, ease: 'easeOut' }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
               src={currentImage}
               alt="Story illustration full view"
+              decoding="async"
               onDoubleClick={handleDoubleClick}
               onClick={(e) => e.stopPropagation()}
               draggable={false}
@@ -354,9 +355,9 @@ export function ImageLightboxModal({
               }}
               title={t('nextImage')}
               aria-label={t('nextImage')}
-              className="absolute right-3 sm:right-6 z-20 w-11 h-11 sm:w-13 sm:h-13 flex items-center justify-center rounded-full bg-black/40 hover:bg-white/20 active:scale-95 text-white/90 hover:text-white transition-all backdrop-blur-md border border-white/15 shadow-xl"
+              className="absolute right-3 sm:right-6 z-20 w-11 h-11 sm:w-13 sm:h-13 flex items-center justify-center rounded-full bg-black/40 hover:bg-white/20 active:scale-95 text-white/90 hover:text-white transition-[background-color,opacity,transform] duration-200 backdrop-blur-md border border-white/15 shadow-xl"
             >
-              <ChevronRight className="w-6 h-6 sm:w-7 sm:h-7" />
+              <ChevronRight className="w-6 h-6 sm:w-7 sm:h-7" strokeWidth={1.75} />
             </button>
           )}
 

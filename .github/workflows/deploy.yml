@@ -36,12 +36,18 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq librsvg2-bin imagemagick
           mkdir -p public/icons
-          rsvg-convert -w 192 -h 192 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/icon-192.png
-          rsvg-convert -w 512 -h 512 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/icon-512.png
-          rsvg-convert -w 512 -h 512 src/assets/brand/inkora-maskable-app-bg.svg -o public/icons/maskable-512.png
-          rsvg-convert -w 180 -h 180 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/apple-touch-icon.png
-          # o public/favicon.png do repositorio esta corrompido (1o byte trocado): recria valido (tambem usado como imagem OG)
-          rsvg-convert -w 512 -h 512 src/assets/brand/inkora-symbol-app-bg.svg -o public/favicon.png
+          rsvg-convert -w 192 -h 192 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/icon-192-v2.png
+          rsvg-convert -w 512 -h 512 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/icon-512-v2.png
+          rsvg-convert -w 512 -h 512 src/assets/brand/inkora-maskable-app-bg.svg -o public/icons/maskable-512-v2.png
+          rsvg-convert -w 180 -h 180 src/assets/brand/inkora-symbol-app-bg.svg -o public/icons/apple-touch-icon-v2.png
+          cp public/icons/icon-512-v2.png public/icons/og-image-v2.png
+          # compatibilidade: sobrescreve nomes antigos e o public/favicon.png corrompido com a gota nova
+          cp public/icons/icon-192-v2.png public/icons/icon-192.png
+          cp public/icons/icon-512-v2.png public/icons/icon-512.png
+          cp public/icons/maskable-512-v2.png public/icons/maskable-512.png
+          cp public/icons/apple-touch-icon-v2.png public/icons/apple-touch-icon.png
+          cp public/icons/og-image-v2.png public/icons/og-image.png
+          cp public/icons/icon-512-v2.png public/favicon.png
           identify public/icons/*.png public/favicon.png
 
       - name: Build
@@ -52,20 +58,38 @@ jobs:
           set -e
           test -f dist/manifest.webmanifest
           test -f dist/sw.js
-          for f in icon-192 icon-512 maskable-512 apple-touch-icon; do test -f "dist/icons/$f.png"; done
+          grep -q "inkora-v2" dist/sw.js
           python3 - <<'PY'
-          import json
+          import json, os, struct
+          def check_png(path, expected_wh=None):
+              assert os.path.isfile(path), f'arquivo ausente: {path}'
+              with open(path, 'rb') as f:
+                  header = f.read(24)
+              assert header[:8] == b'\x89PNG\r\n\x1a\n', f'PNG invalido: {path}'
+              w, h = struct.unpack('>II', header[16:24])
+              if expected_wh:
+                  assert (w, h) == expected_wh, f'{path} tem {w}x{h}, esperado {expected_wh[0]}x{expected_wh[1]}'
+              print(f'ok {path} ({w}x{h})')
+
           m = json.load(open('dist/manifest.webmanifest', encoding='utf-8'))
           assert m['display'] == 'fullscreen', 'display precisa ser fullscreen'
           assert m['start_url'] == './' and m['scope'] == './', 'start_url e scope precisam ser ./'
           have = {(i['sizes'], i.get('purpose', 'any')) for i in m['icons']}
           for need in [('192x192', 'any'), ('512x512', 'any'), ('512x512', 'maskable')]:
               assert need in have, 'falta icone ' + str(need)
+          for icon in m['icons']:
+              src = icon['src'].split('?', 1)[0]
+              assert not src.startswith('/'), f'src absoluto no manifest: {src}'
+              w, h = [int(x) for x in icon['sizes'].split('x')]
+              check_png(os.path.join('dist', src), (w, h))
+          check_png('dist/icons/apple-touch-icon-v2.png', (180, 180))
+          check_png('dist/icons/og-image-v2.png', (512, 512))
+          check_png('dist/favicon.png', (512, 512))
           print('manifest ok')
           PY
           grep -q 'manifest.webmanifest' dist/index.html
-          if grep -Eq '<link[^>]*rel="manifest"[^>]*href="/' dist/index.html; then
-            echo "::error::O link do manifest no index.html esta com caminho absoluto. No GitHub Pages precisa ser relativo (./manifest.webmanifest)."
+          if grep -Eq '<link[^>]*rel="(manifest|apple-touch-icon|icon|shortcut icon)"[^>]*href="/' dist/index.html; then
+            echo "::error::Ha link de PWA/icone com caminho absoluto no dist/index.html. No GitHub Pages precisa ser relativo (./)."
             exit 1
           fi
 

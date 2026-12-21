@@ -8,6 +8,7 @@
 
 // Cache in memory and sessionStorage for instant repeat loading
 const memoryCache: Record<string, string> = {};
+const pendingTranslations = new Map<string, Promise<{ text: string; complete: boolean }>>();
 
 /**
  * High-quality literary vocabulary and phrase fallback map for common literary expressions.
@@ -217,41 +218,53 @@ export async function translateTextBlockDetailed(
 
   const cacheKey = `txt_v2_${targetLang}_${trimmed.slice(0, 80)}_${trimmed.length}`;
 
-  // If text is very long, chunk it into smaller blocks
-  const chunks = splitIntoSmartChunks(trimmed, 1200);
-  const translatedChunks: string[] = [];
-  let complete = true;
+  const existingPending = pendingTranslations.get(cacheKey);
+  if (existingPending) return existingPending;
 
-  for (const chunk of chunks) {
-    let translatedChunk: string | null = null;
+  const task = (async (): Promise<{ text: string; complete: boolean }> => {
+    // If text is very long, chunk it into smaller blocks
+    const chunks = splitIntoSmartChunks(trimmed, 1200);
+    const translatedChunks: string[] = [];
+    let complete = true;
 
-    // 1. Try Google GTX (Unlimited, Fast)
-    translatedChunk = await translateViaGoogleGTX(chunk, targetLang);
+    for (const chunk of chunks) {
+      let translatedChunk: string | null = null;
 
-    // 2. Fallback to Lingva
-    if (!translatedChunk) {
-      translatedChunk = await translateViaLingva(chunk, targetLang);
+      // 1. Try Google GTX (Unlimited, Fast)
+      translatedChunk = await translateViaGoogleGTX(chunk, targetLang);
+
+      // 2. Fallback to Lingva
+      if (!translatedChunk) {
+        translatedChunk = await translateViaLingva(chunk, targetLang);
+      }
+
+      // 3. Fallback to MyMemory for small chunks
+      if (!translatedChunk) {
+        translatedChunk = await translateViaMyMemory(chunk, targetLang);
+      }
+
+      if (!translatedChunk) complete = false;
+      // Se todos os provedores falharem, mantém o trecho original
+      translatedChunks.push(translatedChunk || chunk);
     }
 
-    // 3. Fallback to MyMemory for small chunks
-    if (!translatedChunk) {
-      translatedChunk = await translateViaMyMemory(chunk, targetLang);
+    const finalTranslation = translatedChunks.join(" ");
+    if (complete) {
+      memoryCache[cacheKey] = finalTranslation;
+      try {
+        sessionStorage.setItem(cacheKey, finalTranslation);
+      } catch (e) {}
     }
 
-    if (!translatedChunk) complete = false;
-    // Se todos os provedores falharem, mantém o trecho original
-    translatedChunks.push(translatedChunk || chunk);
-  }
+    return { text: finalTranslation, complete };
+  })();
 
-  const finalTranslation = translatedChunks.join(" ");
-  if (complete) {
-    memoryCache[cacheKey] = finalTranslation;
-    try {
-      sessionStorage.setItem(cacheKey, finalTranslation);
-    } catch (e) {}
+  pendingTranslations.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    pendingTranslations.delete(cacheKey);
   }
-
-  return { text: finalTranslation, complete };
 }
 
 export async function translateTextBlock(text: string, targetLang: 'es' | 'en' | 'id' | 'zh'): Promise<string> {

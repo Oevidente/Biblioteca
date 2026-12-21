@@ -11,8 +11,7 @@ import {
   updateDoc, 
   deleteDoc, 
   setDoc, 
-  increment,
-  writeBatch
+  increment
 } from "./firebase";
 import { UserProfile } from "../contexts/AuthContext";
 
@@ -55,22 +54,51 @@ export interface FriendRequest {
   createdAt: string;
 }
 
+const USERS_SCAN_CACHE_TTL_MS = 60_000;
+let usersScanCache: { data: UserProfile[]; expiresAt: number } | null = null;
+let usersScanInflight: Promise<UserProfile[]> | null = null;
+
+async function fetchUsersListCached(): Promise<UserProfile[]> {
+  if (usersScanCache && usersScanCache.expiresAt > Date.now()) {
+    return usersScanCache.data;
+  }
+  if (usersScanInflight) return usersScanInflight;
+
+  usersScanInflight = (async () => {
+    try {
+      const usersRef = collection(db, "users");
+      const snap = await getDocs(usersRef);
+      const allUsers: UserProfile[] = [];
+      snap.forEach((docSnap) => {
+        allUsers.push(docSnap.data() as UserProfile);
+      });
+      usersScanCache = {
+        data: allUsers,
+        expiresAt: Date.now() + USERS_SCAN_CACHE_TTL_MS,
+      };
+      return allUsers;
+    } finally {
+      usersScanInflight = null;
+    }
+  })();
+
+  return usersScanInflight;
+}
+
 // Search users by display name or username
 export async function searchUsers(searchTerm: string, currentUid?: string): Promise<UserProfile[]> {
   const clean = searchTerm.trim().toLowerCase().replace(/^@/, "");
 
   try {
-    const usersRef = collection(db, "users");
-    const snap = await getDocs(usersRef);
+    const allUsers = await fetchUsersListCached();
     const results: UserProfile[] = [];
 
-    snap.forEach((docSnap) => {
-      const data = docSnap.data() as UserProfile;
-      if (currentUid && data.uid === currentUid) return;
+    for (const data of allUsers) {
+      if (currentUid && data.uid === currentUid) continue;
 
       if (!clean) {
         results.push(data);
-        return;
+        continue;
       }
 
       const nameMatch = (data.displayName || "").toLowerCase().includes(clean);
@@ -80,7 +108,7 @@ export async function searchUsers(searchTerm: string, currentUid?: string): Prom
       if (nameMatch || userMatch || emailMatch) {
         results.push(data);
       }
-    });
+    }
 
     return results.slice(0, 20);
   } catch (error) {
@@ -89,36 +117,118 @@ export async function searchUsers(searchTerm: string, currentUid?: string): Prom
   }
 }
 
+const PROFILE_CACHE_TTL_MS = 120_000;
+const ACTIVITY_CACHE_TTL_MS = 45_000;
+const NOTIFICATION_CACHE_TTL_MS = 30_000;
+const STORIES_SCAN_CACHE_TTL_MS = 60_000;
+
+const profileUidCache = new Map<string, { data: UserProfile | null; expiresAt: number }>();
+const profileUidInflight = new Map<string, Promise<UserProfile | null>>();
+const profileUsernameCache = new Map<string, { data: UserProfile | null; expiresAt: number }>();
+const profileUsernameInflight = new Map<string, Promise<UserProfile | null>>();
+
+const userActivitiesCache = new Map<string, { data: ActivityItem[]; expiresAt: number }>();
+const userActivitiesInflight = new Map<string, Promise<ActivityItem[]>>();
+let globalActivitiesCache: { data: ActivityItem[]; expiresAt: number } | null = null;
+let globalActivitiesInflight: Promise<ActivityItem[]> | null = null;
+
+const notificationsCache = new Map<string, { data: NotificationItem[]; expiresAt: number }>();
+const notificationsInflight = new Map<string, Promise<NotificationItem[]>>();
+
+const storyMetaCache = new Map<string, { data: { title?: string; coverImage?: string; author?: string } | null; expiresAt: number }>();
+const storyMetaInflight = new Map<string, Promise<{ title?: string; coverImage?: string; author?: string } | null>>();
+
+let allStoriesScanCache: { docs: Array<{ id: string; data: any }>; expiresAt: number } | null = null;
+let allStoriesScanInflight: Promise<Array<{ id: string; data: any }>> | null = null;
+const userStoriesCache = new Map<string, { data: any[]; expiresAt: number }>();
+const userStoriesInflight = new Map<string, Promise<any[]>>();
+
+function primeProfileCaches(profile: UserProfile | null) {
+  if (!profile) return;
+  const expiresAt = Date.now() + PROFILE_CACHE_TTL_MS;
+  if (profile.uid) {
+    profileUidCache.set(profile.uid, { data: profile, expiresAt });
+  }
+  if (profile.username) {
+    profileUsernameCache.set(profile.username.trim().toLowerCase().replace(/^@/, ""), {
+      data: profile,
+      expiresAt,
+    });
+  }
+}
+
+export function invalidateSocialProfileCache(uid?: string) {
+  usersScanCache = null;
+  if (uid) {
+    profileUidCache.delete(uid);
+    userStoriesCache.delete(uid);
+  } else {
+    profileUidCache.clear();
+    profileUsernameCache.clear();
+  }
+}
+
 // Get user profile by username or UID
 export async function fetchProfileByUsername(username: string): Promise<UserProfile | null> {
   const clean = username.trim().toLowerCase().replace(/^@/, "");
   if (!clean) return null;
 
-  try {
-    const q = query(collection(db, "users"), where("username", "==", clean));
-    const snap = await getDocs(q);
-    if (!snap.empty) {
-      return snap.docs[0].data() as UserProfile;
+  const cached = profileUsernameCache.get(clean);
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  const inflight = profileUsernameInflight.get(clean);
+  if (inflight) return inflight;
+
+  const promise = (async () => {
+    try {
+      const q = query(collection(db, "users"), where("username", "==", clean));
+      const snap = await getDocs(q);
+      const profile = !snap.empty ? (snap.docs[0].data() as UserProfile) : null;
+      profileUsernameCache.set(clean, {
+        data: profile,
+        expiresAt: Date.now() + PROFILE_CACHE_TTL_MS,
+      });
+      primeProfileCaches(profile);
+      return profile;
+    } catch (error) {
+      console.error("Error fetching profile by username:", error);
+      return null;
+    } finally {
+      profileUsernameInflight.delete(clean);
     }
-    return null;
-  } catch (error) {
-    console.error("Error fetching profile by username:", error);
-    return null;
-  }
+  })();
+
+  profileUsernameInflight.set(clean, promise);
+  return promise;
 }
 
 export async function fetchProfileByUid(uid: string): Promise<UserProfile | null> {
   if (!uid) return null;
-  try {
-    const snap = await getDoc(doc(db, "users", uid));
-    if (snap.exists()) {
-      return snap.data() as UserProfile;
+
+  const cached = profileUidCache.get(uid);
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  const inflight = profileUidInflight.get(uid);
+  if (inflight) return inflight;
+
+  const promise = (async () => {
+    try {
+      const snap = await getDoc(doc(db, "users", uid));
+      const profile = snap.exists() ? (snap.data() as UserProfile) : null;
+      profileUidCache.set(uid, {
+        data: profile,
+        expiresAt: Date.now() + PROFILE_CACHE_TTL_MS,
+      });
+      primeProfileCaches(profile);
+      return profile;
+    } catch (error) {
+      console.error("Error fetching profile by uid:", error);
+      return null;
+    } finally {
+      profileUidInflight.delete(uid);
     }
-    return null;
-  } catch (error) {
-    console.error("Error fetching profile by uid:", error);
-    return null;
-  }
+  })();
+
+  profileUidInflight.set(uid, promise);
+  return promise;
 }
 
 // Follow / Unfollow logic
@@ -162,6 +272,9 @@ export async function followUser(followerUid: string, targetUid: string, followe
       createdAt: new Date().toISOString()
     });
 
+    invalidateSocialProfileCache(followerUid);
+    invalidateSocialProfileCache(targetUid);
+    notificationsCache.delete(targetUid);
     return true;
   } catch (error) {
     console.error("Error following user:", error);
@@ -179,6 +292,8 @@ export async function unfollowUser(followerUid: string, targetUid: string): Prom
     await updateDoc(doc(db, "users", followerUid), { followingCount: increment(-1) }).catch(() => {});
     await updateDoc(doc(db, "users", targetUid), { followersCount: increment(-1) }).catch(() => {});
 
+    invalidateSocialProfileCache(followerUid);
+    invalidateSocialProfileCache(targetUid);
     return true;
   } catch (error) {
     console.error("Error unfollowing user:", error);
@@ -301,8 +416,13 @@ export async function respondFriendRequest(
         title: "Aceitou uma solicitação de amizade",
         createdAt: new Date().toISOString()
       });
+
+      invalidateSocialProfileCache(reqData.senderUid);
+      invalidateSocialProfileCache(reqData.receiverUid);
+      notificationsCache.delete(reqData.senderUid);
     }
 
+    notificationsCache.delete(recipientProfile.uid);
     return true;
   } catch (error) {
     console.error("Error responding to friend request:", error);
@@ -351,8 +471,11 @@ export async function undoFriendRequest(
       // Decrement friends counts
       await updateDoc(doc(db, "users", reqData.senderUid), { friendsCount: increment(-1) }).catch(() => {});
       await updateDoc(doc(db, "users", reqData.receiverUid), { friendsCount: increment(-1) }).catch(() => {});
+      invalidateSocialProfileCache(reqData.senderUid);
+      invalidateSocialProfileCache(reqData.receiverUid);
     }
 
+    notificationsCache.delete(recipientProfile.uid);
     return true;
   } catch (error) {
     console.error("Error undoing friend request:", error);
@@ -404,72 +527,134 @@ export async function logUserActivity(activity: ActivityItem): Promise<void> {
     };
     // Log once to global activities collection to save 50% write quota
     await addDoc(collection(db, "activities"), activityData);
+    globalActivitiesCache = null;
+    if (activity.uid) userActivitiesCache.delete(activity.uid);
   } catch (error) {
     console.warn("Could not log user activity (quota or network):", error);
   }
 }
 
-export async function fetchUserActivities(uid: string): Promise<ActivityItem[]> {
-  try {
-    const q = query(
-      collection(db, "activities"),
-      where("uid", "==", uid)
-    );
-    const snap = await getDocs(q);
-    const items: ActivityItem[] = [];
-    snap.forEach((docSnap) => {
-      items.push({ id: docSnap.id, ...docSnap.data() } as ActivityItem);
-    });
-    return items.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  } catch (error) {
-    console.warn("Error fetching user activities:", error);
-    return [];
+export async function fetchUserActivities(uid: string, forceRefresh = false): Promise<ActivityItem[]> {
+  if (!uid) return [];
+  if (!forceRefresh) {
+    const cached = userActivitiesCache.get(uid);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    const inflight = userActivitiesInflight.get(uid);
+    if (inflight) return inflight;
   }
+
+  const promise = (async () => {
+    try {
+      const q = query(
+        collection(db, "activities"),
+        where("uid", "==", uid)
+      );
+      const snap = await getDocs(q);
+      const items: ActivityItem[] = [];
+      snap.forEach((docSnap) => {
+        items.push({ id: docSnap.id, ...docSnap.data() } as ActivityItem);
+      });
+      const sorted = items.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      userActivitiesCache.set(uid, {
+        data: sorted,
+        expiresAt: Date.now() + ACTIVITY_CACHE_TTL_MS,
+      });
+      return sorted;
+    } catch (error) {
+      console.warn("Error fetching user activities:", error);
+      return [];
+    } finally {
+      userActivitiesInflight.delete(uid);
+    }
+  })();
+
+  userActivitiesInflight.set(uid, promise);
+  return promise;
 }
 
-export async function fetchGlobalActivities(): Promise<ActivityItem[]> {
-  try {
-    const q = query(collection(db, "activities"));
-    const snap = await getDocs(q);
-    const items: ActivityItem[] = [];
-    snap.forEach((docSnap) => {
-      items.push({ id: docSnap.id, ...docSnap.data() } as ActivityItem);
-    });
-    // Sort client-side to ensure ordering even if Firestore index is building
-    return items.sort((a, b) => {
-      const dateA = new Date(a.createdAt || 0).getTime();
-      const dateB = new Date(b.createdAt || 0).getTime();
-      return dateB - dateA;
-    });
-  } catch (error) {
-    console.warn("Error fetching global activities:", error);
-    return [];
+export async function fetchGlobalActivities(forceRefresh = false): Promise<ActivityItem[]> {
+  if (!forceRefresh) {
+    if (globalActivitiesCache && globalActivitiesCache.expiresAt > Date.now()) {
+      return globalActivitiesCache.data;
+    }
+    if (globalActivitiesInflight) return globalActivitiesInflight;
   }
+
+  const promise = (async () => {
+    try {
+      const q = query(collection(db, "activities"));
+      const snap = await getDocs(q);
+      const items: ActivityItem[] = [];
+      snap.forEach((docSnap) => {
+        items.push({ id: docSnap.id, ...docSnap.data() } as ActivityItem);
+      });
+      // Sort client-side to ensure ordering even if Firestore index is building
+      const sorted = items.sort((a, b) => {
+        const dateA = new Date(a.createdAt || 0).getTime();
+        const dateB = new Date(b.createdAt || 0).getTime();
+        return dateB - dateA;
+      });
+      globalActivitiesCache = {
+        data: sorted,
+        expiresAt: Date.now() + ACTIVITY_CACHE_TTL_MS,
+      };
+      return sorted;
+    } catch (error) {
+      console.warn("Error fetching global activities:", error);
+      return [];
+    } finally {
+      globalActivitiesInflight = null;
+    }
+  })();
+
+  globalActivitiesInflight = promise;
+  return promise;
 }
 
 // Notifications
-export async function fetchUserNotifications(uid: string): Promise<NotificationItem[]> {
-  try {
-    const q = query(
-      collection(db, "notifications"),
-      where("recipientUid", "==", uid)
-    );
-    const snap = await getDocs(q);
-    const items: NotificationItem[] = [];
-    snap.forEach((docSnap) => {
-      items.push({ id: docSnap.id, ...docSnap.data() } as NotificationItem);
-    });
-    // Sort in memory by createdAt descending
-    return items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  } catch (error) {
-    console.error("Error fetching notifications:", error);
-    return [];
+export async function fetchUserNotifications(uid: string, forceRefresh = false): Promise<NotificationItem[]> {
+  if (!uid) return [];
+  if (!forceRefresh) {
+    const cached = notificationsCache.get(uid);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    const inflight = notificationsInflight.get(uid);
+    if (inflight) return inflight;
   }
+
+  const promise = (async () => {
+    try {
+      const q = query(
+        collection(db, "notifications"),
+        where("recipientUid", "==", uid)
+      );
+      const snap = await getDocs(q);
+      const items: NotificationItem[] = [];
+      snap.forEach((docSnap) => {
+        items.push({ id: docSnap.id, ...docSnap.data() } as NotificationItem);
+      });
+      // Sort in memory by createdAt descending
+      const sorted = items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      notificationsCache.set(uid, {
+        data: sorted,
+        expiresAt: Date.now() + NOTIFICATION_CACHE_TTL_MS,
+      });
+      return sorted;
+    } catch (error) {
+      console.error("Error fetching notifications:", error);
+      return [];
+    } finally {
+      notificationsInflight.delete(uid);
+    }
+  })();
+
+  notificationsInflight.set(uid, promise);
+  return promise;
 }
 
 export async function markNotificationAsRead(notificationId: string): Promise<void> {
   try {
     await updateDoc(doc(db, "notifications", notificationId), { status: "read" });
+    notificationsCache.clear();
   } catch (error) {
     console.warn("Error marking notification as read:", error);
   }
@@ -487,6 +672,39 @@ export interface ReadingHistoryItem {
   updatedAt: string;
 }
 
+async function fetchStoryMetaCached(storyId: string) {
+  if (!storyId) return null;
+  const cached = storyMetaCache.get(storyId);
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  const inflight = storyMetaInflight.get(storyId);
+  if (inflight) return inflight;
+
+  const promise = (async () => {
+    try {
+      const storyDoc = await getDoc(doc(db, "stories", storyId));
+      const meta = storyDoc.exists()
+        ? {
+            title: storyDoc.data().title as string | undefined,
+            coverImage: storyDoc.data().coverImage as string | undefined,
+            author: storyDoc.data().author as string | undefined,
+          }
+        : null;
+      storyMetaCache.set(storyId, {
+        data: meta,
+        expiresAt: Date.now() + PROFILE_CACHE_TTL_MS,
+      });
+      return meta;
+    } catch (e) {
+      return null;
+    } finally {
+      storyMetaInflight.delete(storyId);
+    }
+  })();
+
+  storyMetaInflight.set(storyId, promise);
+  return promise;
+}
+
 export async function fetchUserReadingProgress(uid: string): Promise<ReadingHistoryItem[]> {
   try {
     const progressRef = collection(db, `users/${uid}/progress`);
@@ -499,38 +717,35 @@ export async function fetchUserReadingProgress(uid: string): Promise<ReadingHist
       snap = await getDocs(progressRef);
     }
 
-    const items: ReadingHistoryItem[] = [];
+    const items = await Promise.all(
+      snap.docs.map(async (docSnap) => {
+        const data = docSnap.data();
+        let storyTitle = data.storyTitle;
+        let coverImage = data.coverImage;
+        let author = data.author;
 
-    for (const docSnap of snap.docs) {
-      const data = docSnap.data();
-      let storyTitle = data.storyTitle;
-      let coverImage = data.coverImage;
-      let author = data.author;
-
-      // Hydrate from story doc if missing
-      if (!storyTitle || !coverImage || !author) {
-        try {
-          const storyDoc = await getDoc(doc(db, "stories", data.storyId));
-          if (storyDoc.exists()) {
-            const sData = storyDoc.data();
+        // Hydrate from story doc in parallel (deduped via storyMetaCache) if missing
+        if ((!storyTitle || !coverImage || !author) && data.storyId) {
+          const sData = await fetchStoryMetaCached(data.storyId);
+          if (sData) {
             storyTitle = storyTitle || sData.title;
             coverImage = coverImage || sData.coverImage;
             author = author || sData.author;
           }
-        } catch (e) {}
-      }
+        }
 
-      items.push({
-        id: docSnap.id,
-        storyId: data.storyId,
-        storyTitle: storyTitle || "História",
-        coverImage: coverImage || "",
-        author: author || "Autor",
-        page: data.page || 1,
-        totalPages: data.totalPages || 1,
-        updatedAt: data.updatedAt || new Date().toISOString()
-      });
-    }
+        return {
+          id: docSnap.id,
+          storyId: data.storyId,
+          storyTitle: storyTitle || "História",
+          coverImage: coverImage || "",
+          author: author || "Autor",
+          page: data.page || 1,
+          totalPages: data.totalPages || 1,
+          updatedAt: data.updatedAt || new Date().toISOString()
+        };
+      })
+    );
 
     // Sort items by updatedAt
     items.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
@@ -570,129 +785,179 @@ export async function fetchUserReadingProgress(uid: string): Promise<ReadingHist
   }
 }
 
+async function getCachedAllStoriesScan(): Promise<Array<{ id: string; data: any }>> {
+  if (allStoriesScanCache && allStoriesScanCache.expiresAt > Date.now()) {
+    return allStoriesScanCache.docs;
+  }
+  if (allStoriesScanInflight) return allStoriesScanInflight;
+
+  const promise = (async () => {
+    try {
+      const allSnap = await getDocs(collection(db, "stories"));
+      const docs = allSnap.docs.map((docSnap) => ({ id: docSnap.id, data: docSnap.data() }));
+      allStoriesScanCache = {
+        docs,
+        expiresAt: Date.now() + STORIES_SCAN_CACHE_TTL_MS,
+      };
+      docs.forEach(({ id, data }) => {
+        storyMetaCache.set(id, {
+          data: { title: data.title, coverImage: data.coverImage, author: data.author },
+          expiresAt: Date.now() + PROFILE_CACHE_TTL_MS,
+        });
+      });
+      return docs;
+    } finally {
+      allStoriesScanInflight = null;
+    }
+  })();
+
+  allStoriesScanInflight = promise;
+  return promise;
+}
+
 // User Published Stories
 export async function fetchUserPublishedStories(
   uid: string,
   profileInfo?: string | { displayName?: string; username?: string; email?: string }
 ): Promise<any[]> {
-  try {
-    const storiesRef = collection(db, "stories");
-    
-    // Build array of identifiers to match against story.author or story.authorUid
-    const namesToMatch: string[] = [];
-    if (typeof profileInfo === "string") {
-      if (profileInfo.trim()) {
-        const clean = profileInfo.trim().toLowerCase();
-        namesToMatch.push(clean);
-        if (clean.startsWith("@")) {
-          namesToMatch.push(clean.slice(1));
-        } else {
-          namesToMatch.push(`@${clean}`);
+  if (uid) {
+    const cached = userStoriesCache.get(uid);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    const inflight = userStoriesInflight.get(uid);
+    if (inflight) return inflight;
+  }
+
+  const task = (async () => {
+    try {
+      const storiesRef = collection(db, "stories");
+      
+      // Build array of identifiers to match against story.author or story.authorUid
+      const namesToMatch: string[] = [];
+      if (typeof profileInfo === "string") {
+        if (profileInfo.trim()) {
+          const clean = profileInfo.trim().toLowerCase();
+          namesToMatch.push(clean);
+          if (clean.startsWith("@")) {
+            namesToMatch.push(clean.slice(1));
+          } else {
+            namesToMatch.push(`@${clean}`);
+          }
+        }
+      } else if (profileInfo) {
+        if (profileInfo.displayName?.trim()) {
+          namesToMatch.push(profileInfo.displayName.trim().toLowerCase());
+        }
+        if (profileInfo.username?.trim()) {
+          const cleanUser = profileInfo.username.trim().replace(/^@/, "").toLowerCase();
+          namesToMatch.push(cleanUser);
+          namesToMatch.push(`@${cleanUser}`);
+        }
+        if (profileInfo.email?.trim()) {
+          const cleanEmail = profileInfo.email.trim().toLowerCase();
+          namesToMatch.push(cleanEmail);
+          const emailPrefix = cleanEmail.split("@")[0];
+          if (emailPrefix) namesToMatch.push(emailPrefix);
         }
       }
-    } else if (profileInfo) {
-      if (profileInfo.displayName?.trim()) {
-        namesToMatch.push(profileInfo.displayName.trim().toLowerCase());
+
+      const matchedMap = new Map<string, any>();
+
+      // 1. First query by authorUid
+      if (uid) {
+        try {
+          const qUid = query(storiesRef, where("authorUid", "==", uid));
+          const snapUid = await getDocs(qUid);
+          snapUid.forEach((d) => matchedMap.set(d.id, { id: d.id, ...d.data() }));
+        } catch (e) {
+          console.warn("Query by authorUid failed, falling back to full scan:", e);
+        }
       }
-      if (profileInfo.username?.trim()) {
-        const cleanUser = profileInfo.username.trim().replace(/^@/, "").toLowerCase();
-        namesToMatch.push(cleanUser);
-        namesToMatch.push(`@${cleanUser}`);
+
+      // 2. Scan stories (cached/deduped) to catch legacy stories missing authorUid
+      if (namesToMatch.length > 0 || matchedMap.size === 0) {
+        try {
+          const allDocs = await getCachedAllStoriesScan();
+          for (const { id: storyId, data } of allDocs) {
+            if (matchedMap.has(storyId)) continue;
+
+            const storyAuthorUid = data.authorUid;
+            const storyAuthor = (data.author || "").toString().trim().toLowerCase();
+            const cleanStoryAuthorWithoutAt = storyAuthor.replace(/^@/, "");
+
+            let isMatch = false;
+
+            if (uid && storyAuthorUid === uid) {
+              isMatch = true;
+            } else if (namesToMatch.length > 0) {
+              if (
+                namesToMatch.includes(storyAuthor) ||
+                namesToMatch.includes(cleanStoryAuthorWithoutAt)
+              ) {
+                isMatch = true;
+
+                // Backfill authorUid in Firestore so future queries are permanent
+                if (uid) {
+                  try {
+                    await updateDoc(doc(db, "stories", storyId), { authorUid: uid });
+                  } catch (e) {
+                    console.warn(`Could not backfill authorUid for story ${storyId}:`, e);
+                  }
+                }
+              }
+            }
+
+            if (isMatch) {
+              matchedMap.set(storyId, { id: storyId, ...data, authorUid: uid || storyAuthorUid });
+            }
+          }
+        } catch (e) {
+          console.warn("Full scan of stories failed:", e);
+        }
       }
-      if (profileInfo.email?.trim()) {
-        const cleanEmail = profileInfo.email.trim().toLowerCase();
-        namesToMatch.push(cleanEmail);
-        const emailPrefix = cleanEmail.split("@")[0];
-        if (emailPrefix) namesToMatch.push(emailPrefix);
-      }
-    }
 
-    const matchedMap = new Map<string, any>();
+      // 3. Fallback: check local storage cache if firestore returned nothing
+      if (matchedMap.size === 0) {
+        try {
+          const cached = localStorage.getItem("luminary_cached_stories");
+          if (cached) {
+            const list = JSON.parse(cached);
+            for (const item of list) {
+              const sUid = item.authorUid;
+              const sAuthor = (item.author || "").toString().trim().toLowerCase();
+              const cleanSAuthor = sAuthor.replace(/^@/, "");
 
-    // 1. First query by authorUid
-    if (uid) {
-      try {
-        const qUid = query(storiesRef, where("authorUid", "==", uid));
-        const snapUid = await getDocs(qUid);
-        snapUid.forEach((d) => matchedMap.set(d.id, { id: d.id, ...d.data() }));
-      } catch (e) {
-        console.warn("Query by authorUid failed, falling back to full scan:", e);
-      }
-    }
-
-    // 2. Scan all stories to catch stories where authorUid is missing or author name matches username/displayName
-    try {
-      const allSnap = await getDocs(storiesRef);
-      for (const docSnap of allSnap.docs) {
-        const data = docSnap.data();
-        const storyId = docSnap.id;
-
-        if (matchedMap.has(storyId)) continue;
-
-        const storyAuthorUid = data.authorUid;
-        const storyAuthor = (data.author || "").toString().trim().toLowerCase();
-        const cleanStoryAuthorWithoutAt = storyAuthor.replace(/^@/, "");
-
-        let isMatch = false;
-
-        if (uid && storyAuthorUid === uid) {
-          isMatch = true;
-        } else if (namesToMatch.length > 0) {
-          if (
-            namesToMatch.includes(storyAuthor) ||
-            namesToMatch.includes(cleanStoryAuthorWithoutAt)
-          ) {
-            isMatch = true;
-
-            // Backfill authorUid in Firestore so future queries are permanent
-            if (uid) {
-              try {
-                await updateDoc(doc(db, "stories", storyId), { authorUid: uid });
-              } catch (e) {
-                console.warn(`Could not backfill authorUid for story ${storyId}:`, e);
+              if (
+                (uid && sUid === uid) ||
+                (namesToMatch.length > 0 &&
+                  (namesToMatch.includes(sAuthor) || namesToMatch.includes(cleanSAuthor)))
+              ) {
+                if (item.id) matchedMap.set(item.id, item);
               }
             }
           }
-        }
-
-        if (isMatch) {
-          matchedMap.set(storyId, { id: storyId, ...data, authorUid: uid || storyAuthorUid });
+        } catch (e) {
+          console.warn("Error reading cached stories:", e);
         }
       }
-    } catch (e) {
-      console.warn("Full scan of stories failed:", e);
-    }
 
-    // 3. Fallback: check local storage cache if firestore returned nothing
-    if (matchedMap.size === 0) {
-      try {
-        const cached = localStorage.getItem("luminary_cached_stories");
-        if (cached) {
-          const list = JSON.parse(cached);
-          for (const item of list) {
-            const sUid = item.authorUid;
-            const sAuthor = (item.author || "").toString().trim().toLowerCase();
-            const cleanSAuthor = sAuthor.replace(/^@/, "");
-
-            if (
-              (uid && sUid === uid) ||
-              (namesToMatch.length > 0 &&
-                (namesToMatch.includes(sAuthor) || namesToMatch.includes(cleanSAuthor)))
-            ) {
-              if (item.id) matchedMap.set(item.id, item);
-            }
-          }
-        }
-      } catch (e) {
-        console.warn("Error reading cached stories:", e);
+      const result = Array.from(matchedMap.values());
+      if (uid) {
+        userStoriesCache.set(uid, {
+          data: result,
+          expiresAt: Date.now() + STORIES_SCAN_CACHE_TTL_MS,
+        });
       }
+      return result;
+    } catch (error) {
+      console.error("Error fetching published stories:", error);
+      return [];
+    } finally {
+      if (uid) userStoriesInflight.delete(uid);
     }
+  })();
 
-    return Array.from(matchedMap.values());
-  } catch (error) {
-    console.error("Error fetching published stories:", error);
-    return [];
-  }
+  if (uid) userStoriesInflight.set(uid, task);
+  return task;
 }
 
 // User Followers / Following / Friends List
@@ -700,21 +965,19 @@ export async function fetchUserFriendsList(uid: string): Promise<UserProfile[]> 
   try {
     const q = query(collection(db, "friends"), where("users", "array-contains", uid));
     const snap = await getDocs(q);
-    const friendUids: string[] = [];
+    const friendUids = Array.from(
+      new Set(
+        snap.docs
+          .map((d) => {
+            const users: string[] = d.data().users || [];
+            return users.find((id) => id !== uid) || "";
+          })
+          .filter(Boolean)
+      )
+    );
 
-    snap.forEach((d) => {
-      const users: string[] = d.data().users || [];
-      const other = users.find((id) => id !== uid);
-      if (other) friendUids.push(other);
-    });
-
-    const profiles: UserProfile[] = [];
-    for (const friendUid of friendUids) {
-      const p = await fetchProfileByUid(friendUid);
-      if (p) profiles.push(p);
-    }
-
-    return profiles;
+    const resolved = await Promise.all(friendUids.map((friendUid) => fetchProfileByUid(friendUid)));
+    return resolved.filter((p): p is UserProfile => Boolean(p));
   } catch (error) {
     console.error("Error fetching friends list:", error);
     return [];
@@ -725,15 +988,12 @@ export async function fetchUserFollowersList(uid: string): Promise<UserProfile[]
   try {
     const q = query(collection(db, "follows"), where("followingUid", "==", uid));
     const snap = await getDocs(q);
-    const profiles: UserProfile[] = [];
+    const followerUids = Array.from(
+      new Set(snap.docs.map((d) => d.data().followerUid as string).filter(Boolean))
+    );
 
-    for (const d of snap.docs) {
-      const followerUid = d.data().followerUid;
-      const p = await fetchProfileByUid(followerUid);
-      if (p) profiles.push(p);
-    }
-
-    return profiles;
+    const resolved = await Promise.all(followerUids.map((followerUid) => fetchProfileByUid(followerUid)));
+    return resolved.filter((p): p is UserProfile => Boolean(p));
   } catch (error) {
     console.error("Error fetching followers list:", error);
     return [];
@@ -744,15 +1004,12 @@ export async function fetchUserFollowingList(uid: string): Promise<UserProfile[]
   try {
     const q = query(collection(db, "follows"), where("followerUid", "==", uid));
     const snap = await getDocs(q);
-    const profiles: UserProfile[] = [];
+    const targetUids = Array.from(
+      new Set(snap.docs.map((d) => d.data().followingUid as string).filter(Boolean))
+    );
 
-    for (const d of snap.docs) {
-      const targetUid = d.data().followingUid;
-      const p = await fetchProfileByUid(targetUid);
-      if (p) profiles.push(p);
-    }
-
-    return profiles;
+    const resolved = await Promise.all(targetUids.map((targetUid) => fetchProfileByUid(targetUid)));
+    return resolved.filter((p): p is UserProfile => Boolean(p));
   } catch (error) {
     console.error("Error fetching following list:", error);
     return [];

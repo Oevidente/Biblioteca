@@ -1,11 +1,11 @@
-import { useState, useEffect, FormEvent, ChangeEvent } from 'react';
+import { useState, useEffect, useRef, FormEvent, ChangeEvent } from 'react';
 import {
   useParams,
   Link,
   useNavigate,
-  useSearchParams,
   useLocation,
 } from 'react-router-dom';
+import { motion, AnimatePresence } from 'motion/react';
 import { useAuth, UserProfile } from '../contexts/AuthContext';
 import { getStoryLink } from '../utils/urlUtils';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -20,7 +20,6 @@ import {
   UserPlus,
   UserCheck,
   UserX,
-  Heart,
   BookOpen,
   Award,
   Clock,
@@ -48,13 +47,12 @@ import {
   ChevronDown,
   LogOut,
   FolderUp,
-  Library,
+  X,
 } from 'lucide-react';
 import { ACHIEVEMENTS, getUnlockedAchievements } from '../lib/achievements';
 import {
   fetchProfileByUsername,
   fetchProfileByUid,
-  searchUsers,
   followUser,
   unfollowUser,
   checkIsFollowing,
@@ -62,7 +60,6 @@ import {
   respondFriendRequest,
   getFriendshipStatus,
   fetchUserActivities,
-  fetchGlobalActivities,
   fetchUserNotifications,
   markNotificationAsRead,
   fetchUserReadingProgress,
@@ -265,6 +262,55 @@ export function ProfilePage() {
   const [settingsTab, setSettingsTab] = useState<'profile' | 'security'>(
     'profile',
   );
+  const [viewportBox, setViewportBox] = useState<{
+    height: number | null;
+    offsetTop: number;
+  }>({ height: null, offsetTop: 0 });
+  const settingsDialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!isSettingsOpen) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const updateViewport = () => {
+      if (typeof window === 'undefined' || !window.visualViewport) {
+        setViewportBox({ height: null, offsetTop: 0 });
+        return;
+      }
+      setViewportBox({
+        height: window.visualViewport.height,
+        offsetTop: window.visualViewport.offsetTop,
+      });
+    };
+
+    updateViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateViewport);
+    vv?.addEventListener('scroll', updateViewport);
+
+    const focusTimer = window.setTimeout(() => {
+      settingsDialogRef.current?.focus({ preventScroll: true });
+    }, 30);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsSettingsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      vv?.removeEventListener('resize', updateViewport);
+      vv?.removeEventListener('scroll', updateViewport);
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+      previousFocusRef.current?.focus?.({ preventScroll: true });
+    };
+  }, [isSettingsOpen]);
 
   // Settings Form Inputs
   const [editDisplayName, setEditDisplayName] = useState('');
@@ -660,7 +706,7 @@ export function ProfilePage() {
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto">
         <div className="w-16 h-16 rounded-full bg-blue-500/10 text-blue-600 flex items-center justify-center mb-4">
-          <UserX className="w-8 h-8" />
+          <UserX className="w-8 h-8" strokeWidth={1.75} />
         </div>
         <h2 className="text-2xl font-serif font-bold tracking-tight mb-2">
           {t('profileNotFound') || 'Perfil não encontrado'}
@@ -686,57 +732,142 @@ export function ProfilePage() {
     publishedStories.length > 0;
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-300 pb-12">
+    <div className="space-y-8 animate-in fade-in duration-200 pb-12">
       {/* 1. HERO PROFILE CARD */}
-      <div className="relative rounded-3xl overflow-hidden paper-card p-6 sm:p-8 md:p-10 shadow-lg">
-        {/* Cover Graphic Accent */}
-        <div className="absolute top-0 left-0 right-0 h-32 bg-gradient-to-r from-blue-500/20 via-indigo-500/20 to-purple-500/20 dark:from-blue-500/10 dark:via-indigo-500/10 dark:to-purple-500/10 border-b border-[#1A1A1A]/5 dark:border-white/5" />
+      <section aria-label={t('profile')} className="relative rounded-3xl overflow-hidden paper-card shadow-lg">
+        {/* Monochromatic Header Band */}
+        <div className="h-20 sm:h-24 bg-[#1A1A1A]/[0.04] dark:bg-white/[0.04] border-b border-[#1A1A1A]/10 dark:border-white/10" />
 
-        <div className="relative z-10 flex flex-col sm:flex-row items-center sm:items-end gap-6 pt-8">
-          {/* Avatar Picture */}
-          <div className="relative group shrink-0">
-            <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full overflow-hidden border-4 border-white dark:border-[#1A1A1A] shadow-xl bg-blue-500/10 flex items-center justify-center font-serif font-bold text-4xl text-[#1A1A1A] dark:text-[#F5F5F0]">
-              {avatarUrl ? (
-                <img
-                  src={avatarUrl}
-                  alt={targetProfile.displayName || targetProfile.username}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <span>
-                  {(targetProfile.displayName ||
-                    targetProfile.username ||
-                    targetProfile.email ||
-                    'U')[0].toUpperCase()}
-                </span>
+        <div className="relative z-10 px-5 sm:px-8 pb-6 sm:pb-8">
+          {/* Avatar + Top-Right Action Row (X-style) */}
+          <div className="flex flex-wrap items-end justify-between gap-4 -mt-10 sm:-mt-12 mb-4">
+            {/* Avatar Picture */}
+            <div className="relative group shrink-0">
+              <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden border-4 border-white dark:border-[#0B0C10] shadow-xl bg-[#1A1A1A]/10 dark:bg-white/10 flex items-center justify-center font-serif font-bold text-3xl sm:text-4xl text-[#1A1A1A] dark:text-[#F5F5F0]">
+                {avatarUrl ? (
+                  <img
+                    src={avatarUrl}
+                    alt={targetProfile.displayName || targetProfile.username}
+                    width={112}
+                    height={112}
+                    loading="eager"
+                    fetchPriority="high"
+                    decoding="async"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span>
+                    {(targetProfile.displayName ||
+                      targetProfile.username ||
+                      targetProfile.email ||
+                      'U')[0].toUpperCase()}
+                  </span>
+                )}
+              </div>
+
+              {isSelf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSettingsOpen(true);
+                    setSettingsTab('profile');
+                  }}
+                  className="absolute -bottom-1 -right-1 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full shadow-md paper-btn-dark transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+                  title="Editar Foto de Perfil"
+                  aria-label="Editar Foto de Perfil"
+                >
+                  <Upload className="w-4 h-4" strokeWidth={1.75} />
+                </button>
               )}
             </div>
 
-            {isSelf && (
-              <button
-                onClick={() => {
-                  setIsSettingsOpen(true);
-                  setSettingsTab('profile');
-                }}
-                className="absolute bottom-1 right-1 p-2 rounded-full shadow-md paper-btn-dark transition-transform hover:scale-110"
-                title="Editar Foto de Perfil"
-              >
-                <Upload className="w-3.5 h-3.5" />
-              </button>
-            )}
+            {/* Action Buttons */}
+            <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 pt-2">
+              {isSelf ? (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsSettingsOpen(true)}
+                    className="min-h-[44px] flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest shadow-sm paper-btn-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+                  >
+                    <Settings className="w-4 h-4" strokeWidth={1.75} />
+                    <span>{t('settings')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await logout();
+                      navigate('/');
+                    }}
+                    className="min-h-[44px] flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest shadow-sm paper-btn-light border border-black/10 dark:border-white/10 text-red-500 hover:bg-red-500/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40"
+                  >
+                    <LogOut className="w-4 h-4" strokeWidth={1.75} />
+                    <span>{t('logout')}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {/* Follow Button */}
+                  <button
+                    type="button"
+                    onClick={handleToggleFollow}
+                    disabled={actionLoading}
+                    className={`min-h-[44px] flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest transition-colors duration-200 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
+                      isFollowing
+                        ? 'paper-btn-light border border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                        : 'paper-btn-dark'
+                    }`}
+                  >
+                    {isFollowing ? (
+                      <UserCheck className="w-4 h-4" strokeWidth={1.75} />
+                    ) : (
+                      <UserPlus className="w-4 h-4" strokeWidth={1.75} />
+                    )}
+                    <span>{isFollowing ? t('following') : t('follow')}</span>
+                  </button>
+
+                  {/* Friend Request Button */}
+                  {friendshipStatus === 'friends' ? (
+                    <span className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                      <CheckCircle2 className="w-4 h-4" strokeWidth={1.75} />
+                      <span>{t('friends')}</span>
+                    </span>
+                  ) : friendshipStatus === 'pending_sent' ? (
+                    <span className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                      <Clock className="w-4 h-4" strokeWidth={1.75} />
+                      <span>{t('requested')}</span>
+                    </span>
+                  ) : friendshipStatus === 'pending_received' ? (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('notifications')}
+                      className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                    >
+                      <Bell className="w-4 h-4" strokeWidth={1.75} />
+                      <span>{t('respondRequest')}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSendFriendRequest}
+                      disabled={actionLoading}
+                      className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest paper-btn-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+                    >
+                      <UserPlus className="w-4 h-4" strokeWidth={1.75} />
+                      <span>{t('addFriend')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* User Details */}
-          <div className="flex-1 text-center sm:text-left space-y-2">
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+          {/* User Details (X-style left-aligned identity stack) */}
+          <div className="text-left space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="font-serif font-bold text-2xl sm:text-3xl tracking-tight">
                 {targetProfile.displayName || `@${targetProfile.username}`}
               </h1>
-              {targetProfile.username && (
-                <span className="text-xs font-mono opacity-60">
-                  @{targetProfile.username}
-                </span>
-              )}
               {/* Role Badge */}
               <span
                 className={`px-2.5 py-0.5 rounded-full text-[9px] uppercase font-bold tracking-widest ${
@@ -755,178 +886,111 @@ export function ProfilePage() {
               </span>
             </div>
 
+            {targetProfile.username && (
+              <p className="text-xs font-mono opacity-60">
+                @{targetProfile.username}
+              </p>
+            )}
+
             {/* Bio */}
-            <p className="text-xs sm:text-sm opacity-80 max-w-2xl leading-relaxed">
+            <p className="text-xs sm:text-sm opacity-80 max-w-2xl leading-relaxed pt-1">
               {targetProfile.bio ||
                 (isSelf ? t('addPersonalBio') : t('noBioProvided'))}
             </p>
           </div>
 
-          {/* Action Buttons */}
-          <div className="flex flex-wrap items-center justify-center gap-3 shrink-0">
-            {isSelf ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={() => setIsSettingsOpen(true)}
-                  className="flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest shadow-sm paper-btn-dark"
-                >
-                  <Settings className="w-4 h-4" />
-                  <span>{t('settings')}</span>
-                </button>
-                <button
-                  onClick={async () => {
-                    await logout();
-                    navigate('/');
-                  }}
-                  className="flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest shadow-sm paper-btn-light border border-black/10 dark:border-white/10 text-red-500 hover:bg-red-500/5 transition-colors"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>{t('logout')}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                {/* Follow Button */}
-                <button
-                  onClick={handleToggleFollow}
-                  disabled={actionLoading}
-                  className={`flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest transition-all shadow-sm ${
-                    isFollowing
-                      ? 'paper-btn-light border border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                      : 'paper-btn-dark'
-                  }`}
-                >
-                  {isFollowing ? (
-                    <UserCheck className="w-4 h-4" />
-                  ) : (
-                    <UserPlus className="w-4 h-4" />
-                  )}
-                  <span>{isFollowing ? t('following') : t('follow')}</span>
-                </button>
-
-                {/* Friend Request Button */}
-                {friendshipStatus === 'friends' ? (
-                  <span className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{t('friends')}</span>
-                  </span>
-                ) : friendshipStatus === 'pending_sent' ? (
-                  <span className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-                    <Clock className="w-4 h-4" />
-                    <span>{t('requested')}</span>
-                  </span>
-                ) : friendshipStatus === 'pending_received' ? (
-                  <button
-                    onClick={() => setActiveTab('notifications')}
-                    className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 hover:scale-105 transition-transform"
-                  >
-                    <Bell className="w-4 h-4 animate-bounce" />
-                    <span>{t('respondRequest')}</span>
-                  </button>
-                ) : (
-                  <button
-                    onClick={handleSendFriendRequest}
-                    disabled={actionLoading}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest paper-btn-light"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>{t('addFriend')}</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* METRICS ROW */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-6 mt-6 border-t border-[#1A1A1A]/10 dark:border-white/10 text-center">
-          <div className="p-3 rounded-2xl bg-black/5 dark:bg-white/5 flex flex-col items-center justify-center min-h-[72px]">
-            <p className="text-xl font-bold font-serif">{friendsList.length}</p>
-            <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">
-              {t('friends')}
-            </p>
-          </div>
-          <div className="p-3 rounded-2xl bg-black/5 dark:bg-white/5 flex flex-col items-center justify-center min-h-[72px]">
-            <p className="text-xl font-bold font-serif">
-              {targetProfile.followersCount || followersList.length}
-            </p>
-            <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">
-              {t('followers')}
-            </p>
-          </div>
-          <div className="p-3 rounded-2xl bg-black/5 dark:bg-white/5 flex flex-col items-center justify-center min-h-[72px]">
-            <p className="text-xl font-bold font-serif">
-              {targetProfile.followingCount || followingList.length}
-            </p>
-            <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">
-              {t('following')}
-            </p>
-          </div>
-          {isAuthorRole && (
-            <div className="p-3 rounded-2xl bg-black/5 dark:bg-white/5 flex flex-col items-center justify-center min-h-[72px]">
+          {/* METRICS ROW */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-5 mt-5 border-t border-[#1A1A1A]/10 dark:border-white/10 text-center">
+            <div className="p-3 rounded-2xl bg-[#1A1A1A]/[0.03] dark:bg-white/[0.04] border border-[#1A1A1A]/5 dark:border-white/5 flex flex-col items-center justify-center min-h-[72px]">
+              <p className="text-xl font-bold font-serif">{friendsList.length}</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">
+                {t('friends')}
+              </p>
+            </div>
+            <div className="p-3 rounded-2xl bg-[#1A1A1A]/[0.03] dark:bg-white/[0.04] border border-[#1A1A1A]/5 dark:border-white/5 flex flex-col items-center justify-center min-h-[72px]">
               <p className="text-xl font-bold font-serif">
-                {publishedStories.length}
+                {targetProfile.followersCount || followersList.length}
               </p>
               <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">
-                {t('stories') || 'Histórias'}
+                {t('followers')}
               </p>
             </div>
-          )}
-          <div
-            onClick={() => setActiveTab('badges')}
-            className="p-3.5 rounded-2xl bg-black/5 dark:bg-white/5 col-span-2 sm:col-span-1 cursor-pointer hover:bg-black/10 dark:hover:bg-white/10 transition-all border border-transparent hover:border-blue-500/30 group text-left flex flex-col justify-center min-h-[72px]"
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <div className="flex items-center gap-1.5">
-                <Award className="w-4 h-4 text-blue-500" />
-                <span className="text-[10px] font-bold uppercase tracking-widest opacity-60">
-                  {t('badges')}
+            <div className="p-3 rounded-2xl bg-[#1A1A1A]/[0.03] dark:bg-white/[0.04] border border-[#1A1A1A]/5 dark:border-white/5 flex flex-col items-center justify-center min-h-[72px]">
+              <p className="text-xl font-bold font-serif">
+                {targetProfile.followingCount || followingList.length}
+              </p>
+              <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">
+                {t('following')}
+              </p>
+            </div>
+            {isAuthorRole && (
+              <div className="p-3 rounded-2xl bg-[#1A1A1A]/[0.03] dark:bg-white/[0.04] border border-[#1A1A1A]/5 dark:border-white/5 flex flex-col items-center justify-center min-h-[72px]">
+                <p className="text-xl font-bold font-serif">
+                  {publishedStories.length}
+                </p>
+                <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">
+                  {t('stories') || 'Histórias'}
+                </p>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('badges')}
+              className="p-3.5 rounded-2xl bg-[#1A1A1A]/[0.03] dark:bg-white/[0.04] col-span-2 sm:col-span-1 cursor-pointer hover:bg-[#1A1A1A]/[0.06] dark:hover:bg-white/[0.08] transition-colors border border-[#1A1A1A]/10 dark:border-white/10 group text-left flex flex-col justify-center min-h-[72px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+            >
+              <div className="flex items-center justify-between mb-1.5 w-full gap-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Award className="w-4 h-4 text-blue-500 shrink-0" strokeWidth={1.75} />
+                  <span className="text-[10px] font-bold uppercase tracking-widest opacity-60 truncate">
+                    {t('badges')}
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 shrink-0">
+                  {unlockedAchievementIds.length}/{ACHIEVEMENTS.length}
+                  <ChevronRight className="w-3 h-3 opacity-60" strokeWidth={1.75} />
                 </span>
               </div>
-              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300">
-                {unlockedAchievementIds.length}/{ACHIEVEMENTS.length}
-              </span>
-            </div>
 
-            {/* Row of visual shiny emblem badges */}
-            <div className="flex items-center gap-1.5 mt-2 overflow-x-auto custom-scrollbar pb-0.5">
-              {ACHIEVEMENTS.map((a) => {
-                const isUnlocked = unlockedAchievementIds.includes(a.id);
-                const IconComponent = getAchievementIcon(a.icon);
-                const theme = getBadgeTheme(a.id);
-                return (
-                  <div
-                    key={a.id}
-                    title={`${a.title[language] || a.title.pt} (${isUnlocked ? 'Conquistado' : 'Bloqueado'})`}
-                    className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 border transition-transform group-hover:scale-105 ${
-                      isUnlocked
-                        ? `bg-gradient-to-br ${theme.gradient} text-white shadow-md ${theme.border} ${theme.shadow}`
-                        : 'bg-black/10 dark:bg-white/10 text-black/30 dark:text-white/30 border-black/5 dark:border-white/5 grayscale opacity-40'
-                    }`}
-                  >
-                    <IconComponent className="w-3.5 h-3.5" />
-                  </div>
-                );
-              })}
-            </div>
+              {/* Row of visual shiny emblem badges */}
+              <div className="flex items-center gap-1.5 mt-2 overflow-x-auto custom-scrollbar pb-0.5 w-full">
+                {ACHIEVEMENTS.map((a) => {
+                  const isUnlocked = unlockedAchievementIds.includes(a.id);
+                  const IconComponent = getAchievementIcon(a.icon);
+                  const theme = getBadgeTheme(a.id);
+                  return (
+                    <div
+                      key={a.id}
+                      title={`${a.title[language] || a.title.pt} (${isUnlocked ? 'Conquistado' : 'Bloqueado'})`}
+                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 border transition-transform group-hover:scale-105 ${
+                        isUnlocked
+                          ? `bg-gradient-to-br ${theme.gradient} text-white shadow-md ${theme.border} ${theme.shadow}`
+                          : 'bg-black/10 dark:bg-white/10 text-black/30 dark:text-white/30 border-black/5 dark:border-white/5 grayscale opacity-40'
+                      }`}
+                    >
+                      <IconComponent className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    </div>
+                  );
+                })}
+              </div>
+            </button>
           </div>
         </div>
-      </div>
+      </section>
 
       {/* 2. NAVIGATION TABS */}
       {/* Mobile Navigation Selector (no horizontal scroll) */}
       <div className="sm:hidden space-y-3 mb-4">
         <div className="relative">
-          <div className="flex items-center justify-between p-3.5 rounded-2xl paper-card border border-black/10 dark:border-white/10 shadow-sm">
+          <div className="flex items-center justify-between p-3.5 rounded-2xl paper-card border border-black/10 dark:border-white/10 shadow-sm min-h-[52px]">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold shrink-0">
-                {activeTab === 'activities' && <Sparkles className="w-4 h-4" />}
-                {activeTab === 'stories' && <Feather className="w-4 h-4" />}
-                {activeTab === 'history' && <BookOpen className="w-4 h-4" />}
-                {activeTab === 'badges' && <Award className="w-4 h-4" />}
-                {activeTab === 'network' && <Users className="w-4 h-4" />}
-                {activeTab === 'search' && <Search className="w-4 h-4" />}
-                {activeTab === 'notifications' && <Bell className="w-4 h-4" />}
+                {activeTab === 'activities' && <Sparkles className="w-4 h-4" strokeWidth={1.75} />}
+                {activeTab === 'stories' && <Feather className="w-4 h-4" strokeWidth={1.75} />}
+                {activeTab === 'history' && <BookOpen className="w-4 h-4" strokeWidth={1.75} />}
+                {activeTab === 'badges' && <Award className="w-4 h-4" strokeWidth={1.75} />}
+                {activeTab === 'network' && <Users className="w-4 h-4" strokeWidth={1.75} />}
+                {activeTab === 'search' && <Search className="w-4 h-4" strokeWidth={1.75} />}
+                {activeTab === 'notifications' && <Bell className="w-4 h-4" strokeWidth={1.75} />}
               </div>
               <div className="min-w-0">
                 <p className="text-[9px] uppercase font-bold tracking-widest opacity-50">
@@ -946,11 +1010,12 @@ export function ProfilePage() {
                 </p>
               </div>
             </div>
-            <ChevronDown className="w-4 h-4 opacity-60 shrink-0 ml-2" />
+            <ChevronDown className="w-4 h-4 opacity-60 shrink-0 ml-2" strokeWidth={1.75} />
           </div>
           <select
             value={activeTab}
             onChange={(e) => setActiveTab(e.target.value as any)}
+            aria-label={t('activeSection')}
             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
           >
             <option value="activities">{t('recentActivities')}</option>
@@ -977,77 +1042,89 @@ export function ProfilePage() {
         {/* Mobile Quick Tap Pills */}
         <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
           <button
+            type="button"
+            aria-pressed={activeTab === 'activities'}
             onClick={() => setActiveTab('activities')}
-            className={`py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-all ${
+            className={`min-h-[48px] py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
               activeTab === 'activities'
                 ? 'paper-btn-dark shadow-sm'
                 : 'paper-card opacity-70 hover:opacity-100'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span className="truncate text-[8px]">{t('activity')}</span>
           </button>
 
           {isAuthorRole && (
             <button
+              type="button"
+              aria-pressed={activeTab === 'stories'}
               onClick={() => setActiveTab('stories')}
-              className={`py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-all ${
+              className={`min-h-[48px] py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
                 activeTab === 'stories'
                   ? 'paper-btn-dark shadow-sm'
                   : 'paper-card opacity-70 hover:opacity-100'
               }`}
             >
-              <Feather className="w-3.5 h-3.5" />
+              <Feather className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span className="truncate text-[8px]">{t('works')}</span>
             </button>
           )}
 
           <button
+            type="button"
+            aria-pressed={activeTab === 'history'}
             onClick={() => setActiveTab('history')}
-            className={`py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-all ${
+            className={`min-h-[48px] py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
               activeTab === 'history'
                 ? 'paper-btn-dark shadow-sm'
                 : 'paper-card opacity-70 hover:opacity-100'
             }`}
           >
-            <BookOpen className="w-3.5 h-3.5" />
+            <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span className="truncate text-[8px]">{t('reading')}</span>
           </button>
 
           <button
+            type="button"
+            aria-pressed={activeTab === 'badges'}
             onClick={() => setActiveTab('badges')}
-            className={`py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-all ${
+            className={`min-h-[48px] py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
               activeTab === 'badges'
                 ? 'paper-btn-dark shadow-sm'
                 : 'paper-card opacity-70 hover:opacity-100'
             }`}
           >
-            <Award className="w-3.5 h-3.5 text-blue-500" />
+            <Award className="w-3.5 h-3.5 text-blue-500" strokeWidth={1.75} />
             <span className="truncate text-[8px]">{t('badges')}</span>
           </button>
 
           <button
+            type="button"
+            aria-pressed={activeTab === 'network'}
             onClick={() => setActiveTab('network')}
-            className={`py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-all ${
+            className={`min-h-[48px] py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
               activeTab === 'network'
                 ? 'paper-btn-dark shadow-sm'
                 : 'paper-card opacity-70 hover:opacity-100'
             }`}
           >
-            <Users className="w-3.5 h-3.5" />
+            <Users className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span className="truncate text-[8px]">{t('network')}</span>
           </button>
 
           {isSelf && (
             <button
+              type="button"
+              aria-pressed={activeTab === 'notifications'}
               onClick={() => setActiveTab('notifications')}
-              className={`py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-all relative ${
+              className={`min-h-[48px] py-2 px-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-colors duration-200 relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
                 activeTab === 'notifications'
                   ? 'paper-btn-dark shadow-sm'
                   : 'paper-card opacity-70 hover:opacity-100'
               }`}
             >
-              <Bell className="w-3.5 h-3.5" />
+              <Bell className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span className="truncate text-[8px]">{t('announcements')}</span>
               {unreadCount > 0 && (
                 <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-red-500 text-white font-mono text-[8px] flex items-center justify-center font-bold">
@@ -1062,27 +1139,29 @@ export function ProfilePage() {
       {/* Desktop Navigation Tabs */}
       <div className="hidden sm:flex border-b border-[#1A1A1A]/10 dark:border-white/10 gap-6 text-xs font-bold uppercase tracking-widest">
         <button
+          type="button"
           onClick={() => setActiveTab('activities')}
-          className={`pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 ${
+          className={`min-h-[44px] pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
             activeTab === 'activities'
               ? 'border-[#1A1A1A] dark:border-[#F5F5F0] opacity-100'
               : 'border-transparent opacity-50 hover:opacity-100'
           }`}
         >
-          <Sparkles className="w-4 h-4" />
+          <Sparkles className="w-4 h-4" strokeWidth={1.75} />
           <span>{t('recentActivities')}</span>
         </button>
 
         {isAuthorRole && (
           <button
+            type="button"
             onClick={() => setActiveTab('stories')}
-            className={`pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 ${
+            className={`min-h-[44px] pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
               activeTab === 'stories'
                 ? 'border-[#1A1A1A] dark:border-[#F5F5F0] opacity-100'
                 : 'border-transparent opacity-50 hover:opacity-100'
             }`}
           >
-            <Feather className="w-4 h-4" />
+            <Feather className="w-4 h-4" strokeWidth={1.75} />
             <span>
               {t('stories')} ({publishedStories.length})
             </span>
@@ -1090,53 +1169,57 @@ export function ProfilePage() {
         )}
 
         <button
+          type="button"
           onClick={() => setActiveTab('history')}
-          className={`pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 ${
+          className={`min-h-[44px] pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
             activeTab === 'history'
               ? 'border-[#1A1A1A] dark:border-[#F5F5F0] opacity-100'
               : 'border-transparent opacity-50 hover:opacity-100'
           }`}
         >
-          <BookOpen className="w-4 h-4" />
+          <BookOpen className="w-4 h-4" strokeWidth={1.75} />
           <span>{t('readingHistory')}</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('badges')}
-          className={`pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 ${
+          className={`min-h-[44px] pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
             activeTab === 'badges'
               ? 'border-[#1A1A1A] dark:border-[#F5F5F0] opacity-100'
               : 'border-transparent opacity-50 hover:opacity-100'
           }`}
         >
-          <Award className="w-4 h-4 text-blue-500" />
+          <Award className="w-4 h-4 text-blue-500" strokeWidth={1.75} />
           <span>
             {t('badges')} ({unlockedAchievementIds.length})
           </span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('network')}
-          className={`pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 ${
+          className={`min-h-[44px] pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
             activeTab === 'network'
               ? 'border-[#1A1A1A] dark:border-[#F5F5F0] opacity-100'
               : 'border-transparent opacity-50 hover:opacity-100'
           }`}
         >
-          <Users className="w-4 h-4" />
+          <Users className="w-4 h-4" strokeWidth={1.75} />
           <span>{t('network')}</span>
         </button>
 
         {isSelf && (
           <button
+            type="button"
             onClick={() => setActiveTab('notifications')}
-            className={`pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 relative ${
+            className={`min-h-[44px] pb-3 border-b-2 transition-colors shrink-0 flex items-center gap-2 relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
               activeTab === 'notifications'
                 ? 'border-[#1A1A1A] dark:border-[#F5F5F0] opacity-100'
                 : 'border-transparent opacity-50 hover:opacity-100'
             }`}
           >
-            <Bell className="w-4 h-4" />
+            <Bell className="w-4 h-4" strokeWidth={1.75} />
             <span>{t('notifications')}</span>
             {unreadCount > 0 && (
               <span className="w-4 h-4 rounded-full bg-red-500 text-white font-mono text-[9px] flex items-center justify-center">
@@ -1165,13 +1248,13 @@ export function ProfilePage() {
                 >
                   <div className="w-10 h-10 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                     {act.type === 'published' ? (
-                      <Feather className="w-5 h-5" />
+                      <Feather className="w-5 h-5" strokeWidth={1.75} />
                     ) : act.type === 'follow' ? (
-                      <UserPlus className="w-5 h-5" />
+                      <UserPlus className="w-5 h-5" strokeWidth={1.75} />
                     ) : act.type === 'friend' ? (
-                      <Users className="w-5 h-5" />
+                      <Users className="w-5 h-5" strokeWidth={1.75} />
                     ) : (
-                      <BookOpen className="w-5 h-5" />
+                      <BookOpen className="w-5 h-5" strokeWidth={1.75} />
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
@@ -1212,11 +1295,15 @@ export function ProfilePage() {
                 <Link
                   key={story.id}
                   to={`${getStoryLink(story.id, story.title)}`}
-                  className="paper-card rounded-2xl p-4 flex gap-4 group hover:scale-[1.02] transition-all"
+                  className="paper-card rounded-2xl p-4 flex gap-4 group hover:scale-[1.02] transition-transform duration-200"
                 >
                   <img
                     src={formatCoverUrl(story.coverImage)}
                     alt={story.title}
+                    width={80}
+                    height={112}
+                    loading="lazy"
+                    decoding="async"
                     className="w-20 h-28 object-cover rounded-xl shadow-md shrink-0"
                   />
                   <div className="flex-1 min-w-0 flex flex-col justify-between">
@@ -1231,7 +1318,10 @@ export function ProfilePage() {
                     <div className="flex items-center justify-between text-[10px] opacity-70 font-mono pt-2 border-t border-[#1A1A1A]/5 dark:border-white/5">
                       <span>{story.pages ? story.pages.length : 0} pág(s)</span>
                       <span className="flex items-center gap-1 font-bold text-blue-500">
-                        <Star className="w-3 h-3 fill-blue-500 text-blue-500" />{' '}
+                        <Star
+                          className={`w-3.5 h-3.5 text-blue-500 ${story.rating && story.rating > 0 ? 'fill-blue-500' : ''}`}
+                          strokeWidth={1.75}
+                        />{' '}
                         {story.rating ? story.rating.toFixed(1) : 'N/A'}
                       </span>
                     </div>
@@ -1249,7 +1339,7 @@ export function ProfilePage() {
           {!isSelf && targetProfile.isHistoryPublic === false ? (
             <div className="paper-card rounded-2xl p-10 text-center space-y-3">
               <div className="w-12 h-12 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 mx-auto flex items-center justify-center">
-                <Lock className="w-6 h-6" />
+                <Lock className="w-6 h-6" strokeWidth={1.75} />
               </div>
               <h3 className="font-serif font-bold text-lg">
                 Histórico de Leitura Privado
@@ -1279,6 +1369,10 @@ export function ProfilePage() {
                       <img
                         src={formatCoverUrl(item.coverImage)}
                         alt={item.storyTitle}
+                        width={48}
+                        height={64}
+                        loading="lazy"
+                        decoding="async"
                         className="w-12 h-16 object-cover rounded-lg shrink-0 shadow-sm"
                       />
                     )}
@@ -1298,8 +1392,8 @@ export function ProfilePage() {
                         </div>
                         <div className="w-full h-1.5 bg-black/10 dark:bg-white/10 rounded-full overflow-hidden">
                           <div
-                            className="h-full bg-blue-500 transition-all duration-300"
-                            style={{ width: `${percent}%` }}
+                            className="w-full h-full bg-blue-500 origin-left transition-transform duration-200"
+                            style={{ transform: `scaleX(${percent / 100})` }}
                           />
                         </div>
                       </div>
@@ -1307,7 +1401,7 @@ export function ProfilePage() {
 
                     <Link
                       to={`${getStoryLink(item.storyId, item.storyTitle)}`}
-                      className="px-4 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 paper-btn-dark"
+                      className="min-h-[44px] inline-flex items-center px-4 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 paper-btn-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
                     >
                       Continuar
                     </Link>
@@ -1327,7 +1421,7 @@ export function ProfilePage() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
               <div>
                 <h3 className="font-serif font-bold text-base flex items-center gap-2">
-                  <Award className="w-5 h-5 text-blue-500" />
+                  <Award className="w-5 h-5 text-blue-500" strokeWidth={1.75} />
                   <span>Progresso de Conquistas</span>
                 </h3>
                 <p className="text-xs opacity-70 mt-0.5">
@@ -1354,9 +1448,9 @@ export function ProfilePage() {
             {/* Overall Progress Bar */}
             <div className="w-full h-2 bg-black/10 dark:bg-white/10 rounded-full overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-blue-400 via-blue-500 to-blue-600 transition-all duration-500 shadow-sm"
+                className="w-full h-full bg-gradient-to-r from-blue-400 via-blue-500 to-blue-600 origin-left transition-transform duration-200 shadow-sm"
                 style={{
-                  width: `${Math.round((unlockedAchievementIds.length / ACHIEVEMENTS.length) * 100)}%`,
+                  transform: `scaleX(${unlockedAchievementIds.length / ACHIEVEMENTS.length})`,
                 }}
               />
             </div>
@@ -1365,8 +1459,9 @@ export function ProfilePage() {
           {/* Category Filter Pills */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs font-bold uppercase tracking-wider custom-scrollbar">
             <button
+              type="button"
               onClick={() => setBadgeCategory('all')}
-              className={`px-3.5 py-1.5 rounded-full transition-all shrink-0 ${
+              className={`min-h-[44px] px-4 py-2 rounded-full transition-opacity duration-200 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
                 badgeCategory === 'all'
                   ? 'paper-btn-dark shadow-sm'
                   : 'paper-card opacity-60 hover:opacity-100'
@@ -1375,8 +1470,9 @@ export function ProfilePage() {
               Todas ({ACHIEVEMENTS.length})
             </button>
             <button
+              type="button"
               onClick={() => setBadgeCategory('reader')}
-              className={`px-3.5 py-1.5 rounded-full transition-all shrink-0 ${
+              className={`min-h-[44px] px-4 py-2 rounded-full transition-opacity duration-200 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
                 badgeCategory === 'reader'
                   ? 'paper-btn-dark shadow-sm'
                   : 'paper-card opacity-60 hover:opacity-100'
@@ -1385,8 +1481,9 @@ export function ProfilePage() {
               Leitura
             </button>
             <button
+              type="button"
               onClick={() => setBadgeCategory('author')}
-              className={`px-3.5 py-1.5 rounded-full transition-all shrink-0 ${
+              className={`min-h-[44px] px-4 py-2 rounded-full transition-opacity duration-200 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
                 badgeCategory === 'author'
                   ? 'paper-btn-dark shadow-sm'
                   : 'paper-card opacity-60 hover:opacity-100'
@@ -1395,8 +1492,9 @@ export function ProfilePage() {
               Autor
             </button>
             <button
+              type="button"
               onClick={() => setBadgeCategory('social')}
-              className={`px-3.5 py-1.5 rounded-full transition-all shrink-0 ${
+              className={`min-h-[44px] px-4 py-2 rounded-full transition-opacity duration-200 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
                 badgeCategory === 'social'
                   ? 'paper-btn-dark shadow-sm'
                   : 'paper-card opacity-60 hover:opacity-100'
@@ -1405,8 +1503,9 @@ export function ProfilePage() {
               Social
             </button>
             <button
+              type="button"
               onClick={() => setBadgeCategory('explorer')}
-              className={`px-3.5 py-1.5 rounded-full transition-all shrink-0 ${
+              className={`min-h-[44px] px-4 py-2 rounded-full transition-opacity duration-200 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
                 badgeCategory === 'explorer'
                   ? 'paper-btn-dark shadow-sm'
                   : 'paper-card opacity-60 hover:opacity-100'
@@ -1437,7 +1536,7 @@ export function ProfilePage() {
               return (
                 <div
                   key={a.id}
-                  className={`p-4 rounded-2xl flex items-center gap-4 paper-card border transition-all duration-300 relative overflow-hidden group ${
+                  className={`p-4 rounded-2xl flex items-center gap-4 paper-card border transition-transform duration-200 relative overflow-hidden group ${
                     unlocked
                       ? `bg-black/[0.02] dark:bg-white/[0.02] ${theme.border} shadow-sm hover:scale-[1.01]`
                       : 'opacity-50 grayscale bg-black/5 dark:bg-white/5 border-transparent'
@@ -1491,22 +1590,25 @@ export function ProfilePage() {
       {/* TAB: REDE SOCIAL (AMIGOS & SEGUIDORES) */}
       {activeTab === 'network' && (
         <div className="space-y-4">
-          <div className="flex gap-2 text-xs font-bold uppercase tracking-wider border-b border-[#1A1A1A]/10 dark:border-white/10 pb-2">
+          <div className="flex flex-wrap gap-2 text-xs font-bold uppercase tracking-wider border-b border-[#1A1A1A]/10 dark:border-white/10 pb-2">
             <button
+              type="button"
               onClick={() => setNetworkSubTab('friends')}
-              className={`px-3 py-1.5 rounded-full transition-colors ${networkSubTab === 'friends' ? 'paper-btn-dark' : 'opacity-60'}`}
+              className={`min-h-[44px] px-3.5 py-2 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${networkSubTab === 'friends' ? 'paper-btn-dark' : 'opacity-60 hover:opacity-100'}`}
             >
               {t('friends')} ({friendsList.length})
             </button>
             <button
+              type="button"
               onClick={() => setNetworkSubTab('followers')}
-              className={`px-3 py-1.5 rounded-full transition-colors ${networkSubTab === 'followers' ? 'paper-btn-dark' : 'opacity-60'}`}
+              className={`min-h-[44px] px-3.5 py-2 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${networkSubTab === 'followers' ? 'paper-btn-dark' : 'opacity-60 hover:opacity-100'}`}
             >
               {t('followers')} ({followersList.length})
             </button>
             <button
+              type="button"
               onClick={() => setNetworkSubTab('following')}
-              className={`px-3 py-1.5 rounded-full transition-colors ${networkSubTab === 'following' ? 'paper-btn-dark' : 'opacity-60'}`}
+              className={`min-h-[44px] px-3.5 py-2 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${networkSubTab === 'following' ? 'paper-btn-dark' : 'opacity-60 hover:opacity-100'}`}
             >
               {t('following')} ({followingList.length})
             </button>
@@ -1529,6 +1631,10 @@ export function ProfilePage() {
                       <img
                         src={formatCoverUrl(u.photoURL)}
                         alt={u.displayName}
+                        width={40}
+                        height={40}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                       />
                     ) : (
@@ -1552,10 +1658,12 @@ export function ProfilePage() {
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => navigate(`/user/${u.username || u.uid}`)}
-                  className="px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 paper-btn-light"
+                  className="min-h-[44px] inline-flex items-center gap-1 px-3.5 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 paper-btn-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
                 >
-                  Ver Perfil
+                  <span>Ver Perfil</span>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60" strokeWidth={1.75} />
                 </button>
               </div>
             ))}
@@ -1578,9 +1686,9 @@ export function ProfilePage() {
               >
                 <div className="w-10 h-10 rounded-full bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
                   {n.type === 'friend_request' ? (
-                    <UserPlus className="w-5 h-5" />
+                    <UserPlus className="w-5 h-5" strokeWidth={1.75} />
                   ) : (
-                    <Bell className="w-5 h-5" />
+                    <Bell className="w-5 h-5" strokeWidth={1.75} />
                   )}
                 </div>
                 <div className="flex-1 min-w-0">
@@ -1612,10 +1720,11 @@ export function ProfilePage() {
                               Aceita
                             </span>
                             <button
+                              type="button"
                               onClick={() =>
                                 handleUndoFriendRequest(n.requestId!)
                               }
-                              className="px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider text-red-500 hover:bg-red-500/5 border border-red-500/10 transition-colors"
+                              className="min-h-[44px] px-3.5 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider text-red-500 hover:bg-red-500/5 border border-red-500/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40"
                             >
                               Desfazer
                             </button>
@@ -1631,24 +1740,26 @@ export function ProfilePage() {
                         return (
                           <>
                             <button
+                              type="button"
                               onClick={() =>
                                 handleRespondFriendRequest(
                                   n.requestId!,
                                   'accepted',
                                 )
                               }
-                              className="px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm"
+                              className="min-h-[44px] px-3.5 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                             >
                               Aceitar
                             </button>
                             <button
+                              type="button"
                               onClick={() =>
                                 handleRespondFriendRequest(
                                   n.requestId!,
                                   'rejected',
                                 )
                               }
-                              className="px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider paper-btn-light"
+                              className="min-h-[44px] px-3.5 py-2 rounded-full text-[10px] font-bold uppercase tracking-wider paper-btn-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
                             >
                               Recusar
                             </button>
@@ -1664,230 +1775,506 @@ export function ProfilePage() {
         </div>
       )}
 
-      {/* 4. SETTINGS MODAL */}
-      {isSettingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-3xl p-6 sm:p-8 relative my-8 paper-card">
-            <button
-              onClick={() => setIsSettingsOpen(false)}
-              className="absolute top-4 right-4 p-2 rounded-full paper-btn-light opacity-60 hover:opacity-100"
+      {/* 4. SETTINGS MODAL (X-style monochromatic grouped lists & smooth spring) */}
+      <AnimatePresence>
+        {isSettingsOpen && (
+          <motion.div
+            key="profile-settings-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            style={
+              viewportBox.height
+                ? {
+                    top: `${viewportBox.offsetTop}px`,
+                    height: `${viewportBox.height}px`,
+                    bottom: 'auto',
+                  }
+                : undefined
+            }
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto"
+            onClick={() => setIsSettingsOpen(false)}
+          >
+            <motion.div
+              ref={settingsDialogRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="profile-settings-title"
+              initial={{ opacity: 0, y: 18, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 14, scale: 0.98 }}
+              transition={{
+                type: 'spring',
+                stiffness: 360,
+                damping: 32,
+                mass: 0.85,
+              }}
+              style={{
+                maxHeight: viewportBox.height
+                  ? `${Math.max(280, viewportBox.height - 24)}px`
+                  : 'calc(100dvh - 1.5rem)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-3xl p-5 sm:p-7 pb-[max(1.25rem,env(safe-area-inset-bottom))] relative my-auto overflow-y-auto overscroll-contain paper-card focus:outline-none"
             >
-              ✕
-            </button>
-
-            <h2 className="font-serif font-bold text-2xl mb-4">
-              Configurações do Perfil
-            </h2>
-
-            {/* Modal Tabs */}
-            <div className="flex border-b border-[#1A1A1A]/10 dark:border-white/10 gap-4 text-xs font-bold uppercase tracking-widest mb-6">
               <button
-                onClick={() => setSettingsTab('profile')}
-                className={`pb-2 border-b-2 transition-colors ${settingsTab === 'profile' ? 'border-[#1A1A1A] dark:border-[#F5F5F0]' : 'border-transparent opacity-50'}`}
+                type="button"
+                onClick={() => setIsSettingsOpen(false)}
+                aria-label="Fechar"
+                className="absolute top-3.5 right-3.5 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full paper-btn-light opacity-75 hover:opacity-100 transition-opacity duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
               >
-                Dados Gerais
+                <X className="w-5 h-5" strokeWidth={1.75} />
               </button>
-              <button
-                onClick={() => setSettingsTab('security')}
-                className={`pb-2 border-b-2 transition-colors ${settingsTab === 'security' ? 'border-[#1A1A1A] dark:border-[#F5F5F0]' : 'border-transparent opacity-50'}`}
+
+              <h2
+                id="profile-settings-title"
+                className="font-serif font-bold text-2xl pr-12 mb-4"
               >
-                Segurança & Senha
-              </button>
-            </div>
+                Configurações do Perfil
+              </h2>
 
-            {settingsError && (
-              <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 rounded-xl text-xs flex items-center gap-2 mb-4">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{settingsError}</span>
-              </div>
-            )}
-
-            {settingsSuccess && (
-              <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-xl text-xs flex items-center gap-2 mb-4">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{settingsSuccess}</span>
-              </div>
-            )}
-
-            {settingsTab === 'profile' ? (
-              <form onSubmit={handleSaveProfileSettings} className="space-y-4">
-                {/* Profile Photo / Drive Upload Option */}
-                <div>
-                  <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
-                    Foto de Perfil (Drive ou Envio)
-                  </label>
-                  <div className="flex gap-2 mb-2">
-                    <button
-                      type="button"
-                      onClick={() => setUploadMethod('link')}
-                      className={`px-3 py-1.5 text-[10px] font-bold rounded-lg ${uploadMethod === 'link' ? 'paper-btn-dark' : 'paper-btn-light'}`}
-                    >
-                      <LinkIcon className="w-3 h-3 inline mr-1" /> Link do
-                      Google Drive / URL
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setUploadMethod('file')}
-                      className={`px-3 py-1.5 text-[10px] font-bold rounded-lg ${uploadMethod === 'file' ? 'paper-btn-dark' : 'paper-btn-light'}`}
-                    >
-                      <Upload className="w-3 h-3 inline mr-1" /> Enviar Arquivo
-                    </button>
-                  </div>
-
-                  {uploadMethod === 'link' ? (
-                    <input
-                      type="text"
-                      value={editPhotoURL ?? ''}
-                      onChange={(e) => setEditPhotoURL(e.target.value)}
-                      placeholder="Cole o link compartilhado da foto no Google Drive ou URL de imagem..."
-                      className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none paper-card"
-                    />
-                  ) : (
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handlePhotoFileUpload}
-                      className="w-full text-xs text-opacity-70 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold file:paper-btn-dark"
-                    />
-                  )}
-                  <p className="text-[10px] opacity-50 mt-1 flex items-center gap-1">
-                    <FolderUp className="w-3 h-3" /> Para enviar via Google
-                    Drive, coloque o arquivo na sua pasta e compartilhe o link
-                    direto.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
-                    Nome de Exibição
-                  </label>
-                  <input
-                    type="text"
-                    value={editDisplayName ?? ''}
-                    onChange={(e) => setEditDisplayName(e.target.value)}
-                    className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none paper-card"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
-                    Nome de Usuário (@)
-                  </label>
-                  <input
-                    type="text"
-                    value={editUsername ?? ''}
-                    onChange={(e) =>
-                      setEditUsername(
-                        e.target.value.replace(/[^a-zA-Z0-9_]/g, ''),
-                      )
-                    }
-                    className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none paper-card font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
-                    E-mail Cadastrado
-                  </label>
-                  <input
-                    type="email"
-                    value={editEmail ?? ''}
-                    onChange={(e) => setEditEmail(e.target.value)}
-                    className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none paper-card"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
-                    Biografia (Bio)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={editBio ?? ''}
-                    onChange={(e) => setEditBio(e.target.value)}
-                    placeholder="Escreva um pouco sobre seus gostos de leitura..."
-                    className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none paper-card"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between p-3 rounded-2xl paper-card">
-                  <div>
-                    <p className="text-xs font-bold">
-                      Histórico de Leitura Público
-                    </p>
-                    <p className="text-[10px] opacity-60">
-                      Permite que visitantes vejam seu progresso no perfil.
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={editIsHistoryPublic}
-                    onChange={(e) => setEditIsHistoryPublic(e.target.checked)}
-                    className="w-5 h-5 rounded accent-blue-500 cursor-pointer"
-                  />
-                </div>
-
+              {/* Monochromatic Modal Segmented Tabs */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#1A1A1A]/[0.04] dark:bg-white/[0.04] border border-[#1A1A1A]/10 dark:border-white/10 mb-5">
                 <button
-                  type="submit"
-                  disabled={isSubmittingSettings}
-                  className="w-full py-3.5 rounded-full text-xs uppercase font-bold tracking-widest paper-btn-dark"
+                  type="button"
+                  aria-pressed={settingsTab === 'profile'}
+                  onClick={() => setSettingsTab('profile')}
+                  className={`min-h-[44px] px-3 rounded-xl text-[11px] font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
+                    settingsTab === 'profile'
+                      ? 'paper-btn-dark opacity-100 shadow-sm'
+                      : 'opacity-65 hover:opacity-100'
+                  }`}
                 >
-                  {isSubmittingSettings ? 'Salvando...' : 'Salvar Alterações'}
+                  <UserIcon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                  <span>Dados Gerais</span>
                 </button>
-              </form>
-            ) : (
-              <form onSubmit={handleChangePasswordSubmit} className="space-y-4">
-                <div>
-                  <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
-                    Senha Atual
-                  </label>
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={currentPass || ''}
-                    onChange={(e) => setCurrentPass(e.target.value)}
-                    className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none paper-card"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
-                    Nova Senha
-                  </label>
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={newPass || ''}
-                    onChange={(e) => setNewPass(e.target.value)}
-                    className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none paper-card"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase font-bold tracking-widest opacity-60 mb-1">
-                    Confirmar Nova Senha
-                  </label>
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={confirmNewPass || ''}
-                    onChange={(e) => setConfirmNewPass(e.target.value)}
-                    className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none paper-card"
-                    required
-                  />
-                </div>
-
                 <button
-                  type="submit"
-                  disabled={isSubmittingSettings}
-                  className="w-full py-3.5 rounded-full text-xs uppercase font-bold tracking-widest paper-btn-dark"
+                  type="button"
+                  aria-pressed={settingsTab === 'security'}
+                  onClick={() => setSettingsTab('security')}
+                  className={`min-h-[44px] px-3 rounded-xl text-[11px] font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${
+                    settingsTab === 'security'
+                      ? 'paper-btn-dark opacity-100 shadow-sm'
+                      : 'opacity-65 hover:opacity-100'
+                  }`}
                 >
-                  {isSubmittingSettings ? 'Atualizando...' : 'Alterar Senha'}
+                  <ShieldCheck className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                  <span>Segurança & Senha</span>
                 </button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
+              </div>
+
+              <AnimatePresence mode="wait">
+                {settingsTab === 'profile' ? (
+                  <motion.form
+                    key="settings-tab-profile"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                    onSubmit={handleSaveProfileSettings}
+                    className="space-y-4"
+                  >
+                    {/* Monochromatic Group 1: Photo */}
+                    <div className="rounded-2xl border border-[#1A1A1A]/10 dark:border-white/10 bg-[#1A1A1A]/[0.02] dark:bg-white/[0.02] divide-y divide-[#1A1A1A]/10 dark:divide-white/10 overflow-hidden">
+                      <div className="px-4 py-3 flex items-center justify-between gap-3 min-h-[44px]">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Upload className="w-4 h-4 opacity-60 shrink-0" strokeWidth={1.75} />
+                          <span className="text-[10px] uppercase font-bold tracking-widest opacity-75 truncate">
+                            Foto de Perfil (Drive ou Envio)
+                          </span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 opacity-40 shrink-0" strokeWidth={1.75} />
+                      </div>
+
+                      <div className="p-4 space-y-2.5">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            aria-pressed={uploadMethod === 'link'}
+                            onClick={() => setUploadMethod('link')}
+                            className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-1.5 text-[10px] font-bold rounded-xl transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${uploadMethod === 'link' ? 'paper-btn-dark' : 'paper-btn-light opacity-75 hover:opacity-100'}`}
+                          >
+                            <LinkIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                            <span className="truncate">Link do Google Drive / URL</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={uploadMethod === 'file'}
+                            onClick={() => setUploadMethod('file')}
+                            className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-1.5 text-[10px] font-bold rounded-xl transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 ${uploadMethod === 'file' ? 'paper-btn-dark' : 'paper-btn-light opacity-75 hover:opacity-100'}`}
+                          >
+                            <Upload className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                            <span>Enviar Arquivo</span>
+                          </button>
+                        </div>
+
+                        {uploadMethod === 'link' ? (
+                          <input
+                            type="text"
+                            value={editPhotoURL ?? ''}
+                            onChange={(e) => setEditPhotoURL(e.target.value)}
+                            onFocus={(e) =>
+                              e.currentTarget.scrollIntoView({
+                                block: 'nearest',
+                              })
+                            }
+                            placeholder="Cole o link compartilhado da foto no Google Drive ou URL de imagem..."
+                            className="w-full min-h-[44px] px-4 py-2.5 text-xs rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 paper-card"
+                          />
+                        ) : (
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handlePhotoFileUpload}
+                            className="w-full min-h-[44px] text-xs text-opacity-70 file:mr-3 file:min-h-[40px] file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold file:paper-btn-dark"
+                          />
+                        )}
+                        <p className="text-[10px] opacity-50 flex items-center gap-1.5 leading-snug">
+                          <FolderUp className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>
+                            Para enviar via Google Drive, coloque o arquivo na sua pasta e compartilhe o link direto.
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Monochromatic Group 2: Account Fields List */}
+                    <div className="rounded-2xl border border-[#1A1A1A]/10 dark:border-white/10 bg-[#1A1A1A]/[0.02] dark:bg-white/[0.02] divide-y divide-[#1A1A1A]/10 dark:divide-white/10 overflow-hidden">
+                      <div className="p-3.5 space-y-1.5">
+                        <label
+                          htmlFor="settings-display-name"
+                          className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest opacity-65"
+                        >
+                          <UserIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>Nome de Exibição</span>
+                        </label>
+                        <input
+                          id="settings-display-name"
+                          type="text"
+                          value={editDisplayName ?? ''}
+                          onChange={(e) => setEditDisplayName(e.target.value)}
+                          onFocus={(e) =>
+                            e.currentTarget.scrollIntoView({ block: 'nearest' })
+                          }
+                          className="w-full min-h-[44px] px-4 py-2.5 text-xs rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 paper-card"
+                        />
+                      </div>
+
+                      <div className="p-3.5 space-y-1.5">
+                        <label
+                          htmlFor="settings-username"
+                          className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest opacity-65"
+                        >
+                          <AtSign className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>Nome de Usuário (@)</span>
+                        </label>
+                        <input
+                          id="settings-username"
+                          type="text"
+                          value={editUsername ?? ''}
+                          onChange={(e) =>
+                            setEditUsername(
+                              e.target.value.replace(/[^a-zA-Z0-9_]/g, ''),
+                            )
+                          }
+                          onFocus={(e) =>
+                            e.currentTarget.scrollIntoView({ block: 'nearest' })
+                          }
+                          className="w-full min-h-[44px] px-4 py-2.5 text-xs rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 paper-card font-mono"
+                        />
+                      </div>
+
+                      <div className="p-3.5 space-y-1.5">
+                        <label
+                          htmlFor="settings-email"
+                          className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest opacity-65"
+                        >
+                          <Mail className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>E-mail Cadastrado</span>
+                        </label>
+                        <input
+                          id="settings-email"
+                          type="email"
+                          value={editEmail ?? ''}
+                          onChange={(e) => setEditEmail(e.target.value)}
+                          onFocus={(e) =>
+                            e.currentTarget.scrollIntoView({ block: 'nearest' })
+                          }
+                          className="w-full min-h-[44px] px-4 py-2.5 text-xs rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 paper-card"
+                        />
+                      </div>
+
+                      <div className="p-3.5 space-y-1.5">
+                        <label
+                          htmlFor="settings-bio"
+                          className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest opacity-65"
+                        >
+                          <Feather className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>Biografia (Bio)</span>
+                        </label>
+                        <textarea
+                          id="settings-bio"
+                          rows={3}
+                          value={editBio ?? ''}
+                          onChange={(e) => setEditBio(e.target.value)}
+                          onFocus={(e) =>
+                            e.currentTarget.scrollIntoView({ block: 'nearest' })
+                          }
+                          placeholder="Escreva um pouco sobre seus gostos de leitura..."
+                          className="w-full px-4 py-2.5 text-xs rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 paper-card"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Monochromatic Group 3: Privacy Switch & Quick Navigation */}
+                    <div className="rounded-2xl border border-[#1A1A1A]/10 dark:border-white/10 bg-[#1A1A1A]/[0.02] dark:bg-white/[0.02] divide-y divide-[#1A1A1A]/10 dark:divide-white/10 overflow-hidden">
+                      <div
+                        onClick={() => setEditIsHistoryPublic((v) => !v)}
+                        className="flex items-center justify-between gap-4 px-4 py-3 min-h-[56px] cursor-pointer hover:bg-[#1A1A1A]/[0.03] dark:hover:bg-white/[0.03] transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-full bg-[#1A1A1A]/[0.06] dark:bg-white/[0.08] flex items-center justify-center shrink-0">
+                            {editIsHistoryPublic ? (
+                              <Eye className="w-4 h-4 opacity-80" strokeWidth={1.75} />
+                            ) : (
+                              <Lock className="w-4 h-4 opacity-60" strokeWidth={1.75} />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold">
+                              Histórico de Leitura Público
+                            </p>
+                            <p className="text-[10px] opacity-60 leading-relaxed">
+                              Permite que visitantes vejam seu progresso no perfil.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={editIsHistoryPublic}
+                          aria-label="Histórico de Leitura Público"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditIsHistoryPublic((v) => !v);
+                          }}
+                          className="min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 rounded-xl"
+                        >
+                          <span
+                            className={`relative inline-flex h-7 w-12 items-center rounded-full border transition-colors duration-200 ${
+                              editIsHistoryPublic
+                                ? 'bg-[#1A1A1A] dark:bg-[#F5F5F0] border-[#1A1A1A] dark:border-[#F5F5F0]'
+                                : 'bg-[#1A1A1A]/15 dark:bg-white/15 border-[#1A1A1A]/20 dark:border-white/20'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-5 w-5 transform rounded-full shadow-sm transition-transform duration-200 ${
+                                editIsHistoryPublic
+                                  ? 'translate-x-6 bg-[#F5F5F0] dark:bg-[#1A1A1A]'
+                                  : 'translate-x-1 bg-white dark:bg-[#1A1A1A]'
+                              }`}
+                            />
+                          </span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setSettingsTab('security')}
+                        className="w-full flex items-center justify-between gap-3 px-4 py-3 min-h-[52px] text-left hover:bg-[#1A1A1A]/[0.03] dark:hover:bg-white/[0.03] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-full bg-[#1A1A1A]/[0.06] dark:bg-white/[0.08] flex items-center justify-center shrink-0">
+                            <KeyRound className="w-4 h-4 opacity-75" strokeWidth={1.75} />
+                          </div>
+                          <span className="text-xs font-bold truncate">
+                            Segurança & Senha
+                          </span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 opacity-50 shrink-0" strokeWidth={1.75} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setIsSettingsOpen(false);
+                          await logout();
+                          navigate('/');
+                        }}
+                        className="w-full flex items-center justify-between gap-3 px-4 py-3 min-h-[52px] text-left text-red-600 dark:text-red-400 hover:bg-red-500/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-full bg-red-500/10 flex items-center justify-center shrink-0">
+                            <LogOut className="w-4 h-4" strokeWidth={1.75} />
+                          </div>
+                          <span className="text-xs font-bold truncate">
+                            {t('logout')}
+                          </span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 opacity-60 shrink-0" strokeWidth={1.75} />
+                      </button>
+                    </div>
+
+                    {settingsError && (
+                      <div
+                        role="alert"
+                        aria-live="assertive"
+                        className="p-3 bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 rounded-xl text-xs flex items-center gap-2"
+                      >
+                        <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                        <span>{settingsError}</span>
+                      </div>
+                    )}
+
+                    {settingsSuccess && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-xl text-xs flex items-center gap-2"
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                        <span>{settingsSuccess}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={isSubmittingSettings}
+                      className="w-full min-h-[48px] py-3.5 rounded-full text-xs uppercase font-bold tracking-widest paper-btn-dark disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+                    >
+                      {isSubmittingSettings ? 'Salvando...' : 'Salvar Alterações'}
+                    </button>
+                  </motion.form>
+                ) : (
+                  <motion.form
+                    key="settings-tab-security"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                    onSubmit={handleChangePasswordSubmit}
+                    className="space-y-4"
+                  >
+                    <div className="rounded-2xl border border-[#1A1A1A]/10 dark:border-white/10 bg-[#1A1A1A]/[0.02] dark:bg-white/[0.02] divide-y divide-[#1A1A1A]/10 dark:divide-white/10 overflow-hidden">
+                      <div className="p-3.5 space-y-1.5">
+                        <label
+                          htmlFor="settings-current-pass"
+                          className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest opacity-65"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>Senha Atual</span>
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="settings-current-pass"
+                            type={showPassword ? 'text' : 'password'}
+                            value={currentPass || ''}
+                            onChange={(e) => setCurrentPass(e.target.value)}
+                            onFocus={(e) =>
+                              e.currentTarget.scrollIntoView({
+                                block: 'nearest',
+                              })
+                            }
+                            className="w-full min-h-[44px] pl-4 pr-12 py-2.5 text-xs rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 paper-card"
+                            required
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(!showPassword)}
+                            aria-pressed={showPassword}
+                            aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                            className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg opacity-55 hover:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+                          >
+                            {showPassword ? (
+                              <EyeOff className="w-4 h-4" strokeWidth={1.75} />
+                            ) : (
+                              <Eye className="w-4 h-4" strokeWidth={1.75} />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 space-y-1.5">
+                        <label
+                          htmlFor="settings-new-pass"
+                          className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest opacity-65"
+                        >
+                          <Lock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>Nova Senha</span>
+                        </label>
+                        <input
+                          id="settings-new-pass"
+                          type={showPassword ? 'text' : 'password'}
+                          value={newPass || ''}
+                          onChange={(e) => setNewPass(e.target.value)}
+                          onFocus={(e) =>
+                            e.currentTarget.scrollIntoView({ block: 'nearest' })
+                          }
+                          className="w-full min-h-[44px] px-4 py-2.5 text-xs rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 paper-card"
+                          required
+                        />
+                      </div>
+
+                      <div className="p-3.5 space-y-1.5">
+                        <label
+                          htmlFor="settings-confirm-new-pass"
+                          className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest opacity-65"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>Confirmar Nova Senha</span>
+                        </label>
+                        <input
+                          id="settings-confirm-new-pass"
+                          type={showPassword ? 'text' : 'password'}
+                          value={confirmNewPass || ''}
+                          onChange={(e) => setConfirmNewPass(e.target.value)}
+                          onFocus={(e) =>
+                            e.currentTarget.scrollIntoView({ block: 'nearest' })
+                          }
+                          className="w-full min-h-[44px] px-4 py-2.5 text-xs rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 paper-card"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    {settingsError && (
+                      <div
+                        role="alert"
+                        aria-live="assertive"
+                        className="p-3 bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 rounded-xl text-xs flex items-center gap-2"
+                      >
+                        <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                        <span>{settingsError}</span>
+                      </div>
+                    )}
+
+                    {settingsSuccess && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-xl text-xs flex items-center gap-2"
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                        <span>{settingsSuccess}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={isSubmittingSettings}
+                      className="w-full min-h-[48px] py-3.5 rounded-full text-xs uppercase font-bold tracking-widest paper-btn-dark disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+                    >
+                      {isSubmittingSettings ? 'Atualizando...' : 'Alterar Senha'}
+                    </button>
+                  </motion.form>
+                )}
+              </AnimatePresence>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

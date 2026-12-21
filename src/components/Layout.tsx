@@ -1,6 +1,16 @@
 import { useState, useEffect } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { User as UserIcon, Menu, X, LogIn, LogOut } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  User as UserIcon,
+  Menu,
+  X,
+  LogIn,
+  LogOut,
+  Library,
+  Users,
+  Shield,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { isFirestoreQuotaExceeded } from '../lib/firebase';
@@ -157,6 +167,24 @@ export function Layout() {
     setMobileMenuOpen(false);
   }, [location.pathname]);
 
+  // Close mobile drawer on Escape and lock body scroll while open
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen]);
+
   const openAuth = (
     mode: 'login' | 'register' | 'forgot' | 'profile' = 'login',
   ) => {
@@ -202,39 +230,45 @@ export function Layout() {
         </div>
 
         {/* Desktop Navigation */}
-        <nav className="hidden md:flex items-center space-x-6 md:space-x-8">
+        <nav className="hidden md:flex items-center space-x-6 md:space-x-8" aria-label={t('appBrand')}>
           <Link
             to="/"
-            className={`text-[11px] font-bold tracking-widest uppercase transition-opacity ${
+            aria-current={location.pathname === '/' ? 'page' : undefined}
+            className={`inline-flex items-center gap-1.5 text-[11px] font-bold tracking-widest uppercase transition-opacity rounded-md py-1 ${
               location.pathname === '/'
                 ? 'border-b-2 border-[#1A1A1A] dark:border-[#F5F5F0] pb-1 opacity-100'
                 : 'opacity-60 hover:opacity-100'
             }`}
           >
-            {t('library')}
+            <Library className="w-4 h-4 shrink-0" strokeWidth={location.pathname === '/' ? 2.25 : 1.75} />
+            <span>{t('library')}</span>
           </Link>
 
           <Link
             to="/community"
-            className={`text-[11px] font-bold tracking-widest uppercase transition-opacity ${
+            aria-current={location.pathname === '/community' ? 'page' : undefined}
+            className={`inline-flex items-center gap-1.5 text-[11px] font-bold tracking-widest uppercase transition-opacity rounded-md py-1 ${
               location.pathname === '/community'
                 ? 'border-b-2 border-[#1A1A1A] dark:border-[#F5F5F0] pb-1 opacity-100'
                 : 'opacity-60 hover:opacity-100'
             }`}
           >
-            {t('community')}
+            <Users className="w-4 h-4 shrink-0" strokeWidth={location.pathname === '/community' ? 2.25 : 1.75} />
+            <span>{t('community')}</span>
           </Link>
 
           {(profile?.role === 'admin' || profile?.role === 'author') && (
             <Link
               to="/admin"
-              className={`text-[11px] font-bold tracking-widest uppercase transition-opacity ${
+              aria-current={location.pathname === '/admin' ? 'page' : undefined}
+              className={`inline-flex items-center gap-1.5 text-[11px] font-bold tracking-widest uppercase transition-opacity rounded-md py-1 ${
                 location.pathname === '/admin'
                   ? 'border-b-2 border-[#1A1A1A] dark:border-[#F5F5F0] pb-1 opacity-100'
                   : 'opacity-60 hover:opacity-100'
               }`}
             >
-              {t('admin')}
+              <Shield className="w-4 h-4 shrink-0" strokeWidth={location.pathname === '/admin' ? 2.25 : 1.75} />
+              <span>{t('admin')}</span>
             </Link>
           )}
 
@@ -271,10 +305,11 @@ export function Layout() {
             <div className="flex items-center gap-3">
               <Link
                 to="/profile"
-                className="flex items-center gap-2 px-4 py-2 rounded-full font-bold text-[10px] uppercase tracking-widest transition-all paper-btn-dark shadow-sm hover:scale-105"
+                aria-current={location.pathname === '/profile' ? 'page' : undefined}
+                className="flex items-center gap-2 px-4 py-2 rounded-full font-bold text-[10px] uppercase tracking-widest transition-transform duration-200 paper-btn-dark shadow-sm hover:scale-105"
                 title="Meu Perfil Social"
               >
-                <UserIcon className="w-3.5 h-3.5" />
+                <UserIcon className="w-4 h-4 shrink-0" strokeWidth={location.pathname === '/profile' ? 2.25 : 1.75} />
                 <span className="max-w-[120px] truncate">
                   {profile?.username
                     ? `@${profile.username}`
@@ -282,28 +317,32 @@ export function Layout() {
                 </span>
               </Link>
               <button
+                type="button"
                 onClick={async () => {
                   await logout();
                 }}
-                className="flex items-center gap-1.5 text-[11px] font-bold tracking-widest uppercase opacity-65 hover:opacity-100 hover:text-red-500 transition-colors px-3 py-1.5"
+                className="min-h-[40px] flex items-center gap-1.5 text-[11px] font-bold tracking-widest uppercase opacity-65 hover:opacity-100 hover:text-red-500 transition-colors px-3 py-1.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40"
                 title={t('logout')}
+                aria-label={t('logout')}
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                 <span className="hidden lg:inline">{t('logout')}</span>
               </button>
             </div>
           ) : (
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => openAuth('login')}
-                className="flex items-center gap-1.5 text-[11px] font-bold tracking-widest uppercase opacity-80 hover:opacity-100 px-3 py-1.5"
+                className="min-h-[40px] flex items-center gap-1.5 text-[11px] font-bold tracking-widest uppercase opacity-80 hover:opacity-100 px-3 py-1.5 rounded-full transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
               >
-                <LogIn className="w-3.5 h-3.5" />
+                <LogIn className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                 <span>{t('login')}</span>
               </button>
               <button
+                type="button"
                 onClick={() => openAuth('register')}
-                className="px-4 py-2 rounded-full font-bold text-[10px] uppercase tracking-widest transition-colors paper-btn-dark shadow-sm"
+                className="min-h-[40px] px-4 py-2 rounded-full font-bold text-[10px] uppercase tracking-widest transition-opacity duration-200 paper-btn-dark shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
               >
                 {t('register')}
               </button>
@@ -322,7 +361,7 @@ export function Layout() {
             <select
               value={language}
               onChange={(e) => setLanguage(e.target.value as any)}
-              className="bg-transparent dark:bg-[#0A0A0A] border border-[#1A1A1A]/15 dark:border-white/15 rounded-xl px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest focus:outline-none focus:ring-1 focus:ring-[#1A1A1A] text-[#1A1A1A] dark:text-[#F5F5F0]"
+              className="min-h-[44px] bg-transparent dark:bg-[#0A0A0A] border border-[#1A1A1A]/15 dark:border-white/15 rounded-xl px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest focus:outline-none focus:ring-1 focus:ring-[#1A1A1A] text-[#1A1A1A] dark:text-[#F5F5F0]"
               aria-label={t('language')}
             >
               <option value="pt" className="bg-white dark:bg-[#1A1A1A]">
@@ -344,99 +383,184 @@ export function Layout() {
           </div>
 
           <button
+            type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="p-2 rounded-xl paper-btn-light"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl paper-btn-light transition-opacity duration-200"
             aria-label="Menu de navegação"
+            aria-expanded={mobileMenuOpen}
+            aria-controls="mobile-nav-drawer"
           >
             {mobileMenuOpen ? (
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5" strokeWidth={1.75} />
             ) : (
-              <Menu className="w-5 h-5" />
+              <Menu className="w-5 h-5" strokeWidth={1.75} />
             )}
           </button>
         </div>
       </header>
 
-      {/* Mobile Drawer Menu */}
-      {mobileMenuOpen && (
-        <div className="md:hidden px-6 py-6 space-y-4 animate-in slide-in-from-top-2 duration-200 paper-card rounded-b-2xl border-t-0 shadow-xl">
-          <Link
-            to="/"
-            className="block text-xs font-bold tracking-widest uppercase py-2 border-b border-[#1A1A1A]/5 dark:border-white/5"
-          >
-            {t('library')}
-          </Link>
-          <Link
-            to="/community"
-            onClick={() => setMobileMenuOpen(false)}
-            className="block text-xs font-bold tracking-widest uppercase py-2 border-b border-[#1A1A1A]/5 dark:border-white/5"
-          >
-            {t('community')}
-          </Link>
-          {(profile?.role === 'admin' || profile?.role === 'author') && (
-            <Link
-              to="/admin"
-              className="block text-xs font-bold tracking-widest uppercase py-2 border-b border-[#1A1A1A]/5 dark:border-white/5"
+      {/* Mobile Slide-in Side Drawer Menu (Twitter/X pattern) */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <div className="md:hidden fixed inset-0 z-50 flex justify-end">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              onClick={() => setMobileMenuOpen(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+              aria-hidden="true"
+            />
+            <motion.aside
+              id="mobile-nav-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Menu de navegação"
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="relative z-10 w-[min(82vw,320px)] h-full paper-card rounded-l-3xl shadow-2xl flex flex-col justify-between px-5 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain"
             >
-              {t('adminPanel')}
-            </Link>
-          )}
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-3 border-b border-[#1A1A1A]/10 dark:border-white/10">
+                  <span className="font-sans text-xs font-bold tracking-[0.2em] uppercase opacity-90">
+                    {t('appBrand')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full paper-btn-light opacity-80 hover:opacity-100 transition-opacity duration-200"
+                    aria-label="Fechar menu"
+                  >
+                    <X className="w-5 h-5" strokeWidth={1.75} />
+                  </button>
+                </div>
 
-          {user ? (
-            <div className="space-y-2 pt-1">
-              <Link
-                to="/profile"
-                onClick={() => setMobileMenuOpen(false)}
-                className="w-full flex items-center justify-center gap-2 py-3 rounded-full font-bold text-xs uppercase tracking-widest paper-btn-dark"
-              >
-                <UserIcon className="w-4 h-4" />
-                <span>
-                  {t('profile')} (
-                  {profile?.username
-                    ? `@${profile.username}`
-                    : profile?.displayName || user.email?.split('@')[0]}
-                  )
-                </span>
-              </Link>
-              <button
-                onClick={async () => {
-                  setMobileMenuOpen(false);
-                  await logout();
-                }}
-                className="w-full flex items-center justify-center gap-2 py-3 rounded-full font-bold text-xs uppercase tracking-widest text-center paper-btn-light border border-black/10 dark:border-white/10 text-red-500 hover:bg-red-500/5 transition-colors"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>{t('logout')}</span>
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-3 pt-2">
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  openAuth('login');
-                }}
-                className="w-full py-3 rounded-full font-bold text-xs uppercase tracking-widest text-center paper-btn-light"
-              >
-                {t('login')}
-              </button>
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  openAuth('register');
-                }}
-                className="w-full py-3 rounded-full font-bold text-xs uppercase tracking-widest text-center paper-btn-dark"
-              >
-                {t('register')}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+                <nav className="flex flex-col gap-1.5" aria-label="Menu principal">
+                  <Link
+                    to="/"
+                    aria-current={location.pathname === '/' ? 'page' : undefined}
+                    className={`min-h-[48px] flex items-center gap-3 px-4 rounded-2xl text-xs font-bold tracking-widest uppercase transition-colors duration-200 ${
+                      location.pathname === '/'
+                        ? 'paper-btn-dark opacity-100'
+                        : 'opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    <Library
+                      className="w-5 h-5 shrink-0"
+                      strokeWidth={location.pathname === '/' ? 2.25 : 1.75}
+                    />
+                    <span className="truncate">{t('library')}</span>
+                  </Link>
+                  <Link
+                    to="/community"
+                    aria-current={location.pathname === '/community' ? 'page' : undefined}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={`min-h-[48px] flex items-center gap-3 px-4 rounded-2xl text-xs font-bold tracking-widest uppercase transition-colors duration-200 ${
+                      location.pathname === '/community'
+                        ? 'paper-btn-dark opacity-100'
+                        : 'opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    <Users
+                      className="w-5 h-5 shrink-0"
+                      strokeWidth={location.pathname === '/community' ? 2.25 : 1.75}
+                    />
+                    <span className="truncate">{t('community')}</span>
+                  </Link>
+                  {(profile?.role === 'admin' || profile?.role === 'author') && (
+                    <Link
+                      to="/admin"
+                      aria-current={location.pathname === '/admin' ? 'page' : undefined}
+                      className={`min-h-[48px] flex items-center gap-3 px-4 rounded-2xl text-xs font-bold tracking-widest uppercase transition-colors duration-200 ${
+                        location.pathname === '/admin'
+                          ? 'paper-btn-dark opacity-100'
+                          : 'opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5'
+                      }`}
+                    >
+                      <Shield
+                        className="w-5 h-5 shrink-0"
+                        strokeWidth={location.pathname === '/admin' ? 2.25 : 1.75}
+                      />
+                      <span className="truncate">{t('adminPanel')}</span>
+                    </Link>
+                  )}
+                </nav>
+              </div>
+
+              <div className="pt-4 border-t border-[#1A1A1A]/10 dark:border-white/10">
+                {user ? (
+                  <div className="space-y-2.5">
+                    <Link
+                      to="/profile"
+                      aria-current={location.pathname === '/profile' ? 'page' : undefined}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="w-full min-h-[48px] flex items-center justify-center gap-2 px-4 rounded-full font-bold text-xs uppercase tracking-widest paper-btn-dark"
+                    >
+                      <UserIcon
+                        className="w-5 h-5 shrink-0"
+                        strokeWidth={location.pathname === '/profile' ? 2.25 : 1.75}
+                      />
+                      <span className="truncate">
+                        {t('profile')} (
+                        {profile?.username
+                          ? `@${profile.username}`
+                          : profile?.displayName || user.email?.split('@')[0]}
+                        )
+                      </span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setMobileMenuOpen(false);
+                        await logout();
+                      }}
+                      className="w-full min-h-[48px] flex items-center justify-center gap-2 px-4 rounded-full font-bold text-xs uppercase tracking-widest text-center paper-btn-light text-red-500 hover:bg-red-500/5 transition-colors duration-200"
+                    >
+                      <LogOut className="w-5 h-5 shrink-0" strokeWidth={1.75} />
+                      <span>{t('logout')}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        openAuth('login');
+                      }}
+                      className="w-full min-h-[48px] rounded-full font-bold text-xs uppercase tracking-widest text-center paper-btn-light inline-flex items-center justify-center gap-1.5"
+                    >
+                      <LogIn className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                      <span>{t('login')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        openAuth('register');
+                      }}
+                      className="w-full min-h-[48px] rounded-full font-bold text-xs uppercase tracking-widest text-center paper-btn-dark"
+                    >
+                      {t('register')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
 
       <main
         className={`flex-1 w-full max-w-[1400px] mx-auto px-4 sm:px-6 md:px-8 pt-4 ${
-          location.pathname.startsWith('/writer/') ? 'pb-2' : 'pb-12'
+          location.pathname.startsWith('/writer/')
+            ? 'pb-2'
+            : location.pathname === '/'
+              ? 'pb-12'
+              : 'pb-16 md:pb-12'
         }`}
       >
         <Outlet />
@@ -456,7 +580,7 @@ export function Layout() {
           </span>
           {quotaExceeded ? (
             <>
-              <div className="w-1.5 h-1.5 bg-amber-500 rounded-full animate-pulse"></div>
+              <div className="w-1.5 h-1.5 bg-amber-500 rounded-full"></div>
               <div className="h-3 w-[1px] bg-white/20"></div>
               <span className="text-[9px] uppercase font-bold tracking-widest text-amber-400 opacity-90 hidden sm:inline" title="Cota diária gratuita de escrita do Firestore atingida hoje. Os dados estão preservados no seu navegador até o reset diário.">
                 Firebase (Cota Diária • Modo Local)
@@ -464,7 +588,7 @@ export function Layout() {
             </>
           ) : (
             <>
-              <div className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse"></div>
+              <div className="w-1.5 h-1.5 bg-emerald-500 rounded-full"></div>
               <div className="h-3 w-[1px] bg-white/20"></div>
               <span className="text-[9px] uppercase font-bold tracking-widest opacity-60 hidden sm:inline">
                 Firebase {t('online')}
