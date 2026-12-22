@@ -98,6 +98,82 @@ export function Home() {
     zh: '阅读。写作。归属。',
   };
 
+  const readingStatusCopy: Record<
+    string,
+    {
+      inProgressLabel: string;
+      continueCta: string;
+      recentReadings: string;
+      emptyTitle: string;
+      emptyDesc: string;
+      exploreCta: string;
+      lastReadOn: string;
+      completedLabel: string;
+      progressLabel: string;
+    }
+  > = {
+    pt: {
+      inProgressLabel: 'Leitura em andamento',
+      continueCta: 'Continuar lendo',
+      recentReadings: 'Recentes de leitura',
+      emptyTitle: 'Nenhuma leitura em andamento',
+      emptyDesc:
+        'Explore o acervo para começar uma história e acompanhar seu progresso aqui.',
+      exploreCta: 'Explorar acervo',
+      lastReadOn: 'Última leitura',
+      completedLabel: 'Concluída',
+      progressLabel: 'Progresso de leitura',
+    },
+    en: {
+      inProgressLabel: 'Currently reading',
+      continueCta: 'Continue reading',
+      recentReadings: 'Recent reads',
+      emptyTitle: 'No reading in progress',
+      emptyDesc:
+        'Explore the collection to start a story and track your progress here.',
+      exploreCta: 'Explore collection',
+      lastReadOn: 'Last read',
+      completedLabel: 'Completed',
+      progressLabel: 'Reading progress',
+    },
+    es: {
+      inProgressLabel: 'Lectura en curso',
+      continueCta: 'Continuar leyendo',
+      recentReadings: 'Lecturas recientes',
+      emptyTitle: 'Ninguna lectura en curso',
+      emptyDesc:
+        'Explora el acervo para comenzar una historia y seguir tu progreso aquí.',
+      exploreCta: 'Explorar acervo',
+      lastReadOn: 'Última lectura',
+      completedLabel: 'Completada',
+      progressLabel: 'Progreso de lectura',
+    },
+    id: {
+      inProgressLabel: 'Sedang dibaca',
+      continueCta: 'Lanjut membaca',
+      recentReadings: 'Bacaan terbaru',
+      emptyTitle: 'Belum ada bacaan berjalan',
+      emptyDesc:
+        'Jelajahi koleksi untuk memulai cerita dan memantau progres Anda di sini.',
+      exploreCta: 'Jelajahi koleksi',
+      lastReadOn: 'Terakhir dibaca',
+      completedLabel: 'Selesai',
+      progressLabel: 'Progres membaca',
+    },
+    zh: {
+      inProgressLabel: '正在阅读',
+      continueCta: '继续阅读',
+      recentReadings: '最近阅读',
+      emptyTitle: '暂无进行中的阅读',
+      emptyDesc: '浏览馆藏开始阅读故事，并在此跟踪进度。',
+      exploreCta: '浏览馆藏',
+      lastReadOn: '上次阅读',
+      completedLabel: '已读完',
+      progressLabel: '阅读进度',
+    },
+  };
+  const statusText = readingStatusCopy[language] || readingStatusCopy.pt;
+
   const [stories, setStories] = useState<Story[]>(() => {
     try {
       const cached = localStorage.getItem('inkora_cached_stories');
@@ -121,6 +197,7 @@ export function Home() {
   const lastScrollYRef = useRef(0);
   const scrollRafRef = useRef<number | null>(null);
   const scrollEndTimerRef = useRef<number | null>(null);
+  const topSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Filters and search
   const [searchQuery, setSearchQuery] = useState('');
@@ -412,6 +489,15 @@ export function Home() {
 
     async function loadReadingHistory() {
       if (user) {
+        // Hydrate immediately from existing local cache so returning to Home shows real progress without flash
+        try {
+          const cachedHist = localStorage.getItem(`reading_history_${user.uid}`);
+          if (cachedHist && !cancelled) {
+            const parsed = JSON.parse(cachedHist);
+            if (Array.isArray(parsed)) setHistory(parsed);
+          }
+        } catch (e) {}
+
         try {
           const progSnap = await getDocs(
             collection(db, `users/${user.uid}/progress`),
@@ -637,38 +723,50 @@ export function Home() {
   // Derive visible stories once for catalog shelf
   const visibleStories = stories.filter(isStoryVisible);
 
-  // Most recent in-progress reading for logged-in users (hidden when none/logged out)
-  const resumeReading = user
-    ? (() => {
-        const candidate = history.find((item) => {
-          const total = Math.max(1, Number(item.totalPages) || 1);
-          const currentPage = Math.max(0, Number(item.page) || 0);
-          if (total <= 1 || currentPage + 1 >= total) return false;
-          const matched = stories.find((s) => s.id === item.id);
-          if (matched && !isStoryVisible(matched)) return false;
-          return true;
-        });
-        if (!candidate) return null;
-        const matchedStory = stories.find((s) => s.id === candidate.id);
-        const totalPages = Math.max(1, Number(candidate.totalPages) || 1);
-        const pageIndex = Math.min(
-          Math.max(0, Number(candidate.page) || 0),
-          totalPages - 1,
-        );
-        const progress = Math.min(
-          1,
-          Math.max(0.02, (pageIndex + 1) / totalPages),
-        );
-        return {
-          ...candidate,
-          title: matchedStory?.title || candidate.title,
-          coverImage: candidate.coverImage || matchedStory?.coverImage || '',
-          pageIndex,
-          totalPages,
-          progress,
-        };
-      })()
-    : null;
+  // Normalize real reading history items (logged-in Firestore/cache or guest localStorage)
+  const normalizedHistory = history
+    .map((item) => {
+      const matchedStory = stories.find((s) => s.id === item.id);
+      if (matchedStory && !isStoryVisible(matchedStory)) return null;
+      const totalPages = Math.max(
+        1,
+        Number(matchedStory?.totalPages || item.totalPages) || 1,
+      );
+      const pageIndex = Math.min(
+        Math.max(0, Number(item.page) || 0),
+        totalPages - 1,
+      );
+      const rawPercent = ((pageIndex + 1) / totalPages) * 100;
+      const percent = Math.min(100, Math.max(0, Math.round(rawPercent)));
+      const progress = Math.min(1, Math.max(0.02, (pageIndex + 1) / totalPages));
+      const isCompleted = totalPages <= 1 || pageIndex + 1 >= totalPages;
+      return {
+        ...item,
+        title: matchedStory?.title || item.title,
+        author: matchedStory?.author || '',
+        coverImage: item.coverImage || matchedStory?.coverImage || '',
+        pageIndex,
+        totalPages,
+        percent,
+        progress,
+        isCompleted,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => {
+      const tA = new Date(a.timestamp).getTime() || 0;
+      const tB = new Date(b.timestamp).getTime() || 0;
+      return tB - tA;
+    });
+
+  // Most recent in-progress reading (real data only; null when none in progress)
+  const resumeReading =
+    normalizedHistory.find((item) => !item.isCompleted) || null;
+
+  // Additional real recent readings (excluding the primary active item to avoid duplication)
+  const recentReadings = normalizedHistory
+    .filter((item) => item.id !== resumeReading?.id)
+    .slice(0, 4);
 
   // Filter & Sort stories for library shelf
   const filteredStories = visibleStories
@@ -924,63 +1022,234 @@ export function Home() {
         </div>
       </section>
 
-      {/* Slim Continue Reading strip (logged-in users with in-progress reading only) */}
-      {resumeReading && (
-        <section
-          aria-label={t('continueReading')}
-          className="mt-4 paper-card rounded-2xl px-3 py-2 sm:px-4 sm:py-2.5 flex items-center gap-2.5 sm:gap-3.5 animate-fade-in"
-        >
-          <Link
-            to={`${getStoryLink(resumeReading.id, resumeReading.title)}`}
-            className="w-8 sm:w-9 aspect-[2/3] rounded-md overflow-hidden shrink-0 bg-[#EAE8E2] dark:bg-[#2A2A2A] feed-cover-frame focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
-          >
-            <BookCoverImage
-              src={resumeReading.coverImage}
-              alt={resumeReading.title}
-              title={resumeReading.title}
-              priority
-              className="w-full h-full object-cover"
-            />
-          </Link>
+      {/* Persistent Top Reading Progress + Search + Recents */}
+      <section
+        aria-label={statusText.progressLabel}
+        className="mt-4 sm:mt-5 space-y-3"
+      >
+        <div className="paper-card rounded-2xl p-4 sm:p-5 space-y-4">
+          {/* Primary Reading Task & Live Progress Status */}
+          {resumeReading ? (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <Link
+                to={`${getStoryLink(resumeReading.id, resumeReading.title)}`}
+                className="flex items-start sm:items-center gap-3.5 sm:gap-4 flex-1 min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40 rounded-xl"
+              >
+                <div className="w-16 sm:w-[72px] aspect-[2/3] rounded-xl overflow-hidden shrink-0 bg-[#EAE8E2] dark:bg-[#2A2A2A] feed-cover-frame shadow-sm">
+                  <BookCoverImage
+                    src={resumeReading.coverImage}
+                    alt={resumeReading.title}
+                    title={resumeReading.title}
+                    priority
+                    className="w-full h-full object-cover transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105"
+                  />
+                </div>
 
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-[9px] font-bold uppercase tracking-widest opacity-55 shrink-0">
-                {t('continueReading')}
-              </span>
-              <span className="text-[9px] font-bold uppercase tracking-wider opacity-45 whitespace-nowrap shrink-0">
-                {t('pageOf', {
-                  page: resumeReading.pageIndex + 1,
-                  total: resumeReading.totalPages,
-                })}
-              </span>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest opacity-70">
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-current shrink-0"
+                        aria-hidden="true"
+                      />
+                      {statusText.inProgressLabel}
+                    </span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider opacity-50 whitespace-nowrap">
+                      {t('pageOf', {
+                        page: resumeReading.pageIndex + 1,
+                        total: resumeReading.totalPages,
+                      })}
+                    </span>
+                    <span className="text-[10px] font-mono font-bold opacity-80 whitespace-nowrap">
+                      {resumeReading.percent}%
+                    </span>
+                  </div>
+
+                  <h2 className="font-serif font-bold text-lg sm:text-xl md:text-2xl leading-snug line-clamp-2 group-hover:opacity-85 transition-opacity duration-200">
+                    <TranslatedText text={resumeReading.title} />
+                  </h2>
+
+                  <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] opacity-60">
+                    {resumeReading.author && (
+                      <span className="font-bold uppercase tracking-wider text-[10px] truncate max-w-[200px]">
+                        {t('by')} {resumeReading.author}
+                      </span>
+                    )}
+                    {resumeReading.timestamp &&
+                      !Number.isNaN(new Date(resumeReading.timestamp).getTime()) && (
+                        <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider whitespace-nowrap">
+                          <Clock className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                          {statusText.lastReadOn}:{' '}
+                          {new Date(resumeReading.timestamp).toLocaleDateString()}
+                        </span>
+                      )}
+                  </div>
+
+                  <div
+                    role="progressbar"
+                    aria-label={statusText.progressLabel}
+                    aria-valuenow={resumeReading.percent}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="pt-1 max-w-md"
+                  >
+                    <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/15 overflow-hidden">
+                      <div
+                        className="h-full w-full origin-left bg-[#1A1A1A] dark:bg-[#F5F5F0] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                        style={{ transform: `scaleX(${resumeReading.progress})` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </Link>
+
+              <Link
+                to={`${getStoryLink(resumeReading.id, resumeReading.title)}`}
+                className="w-full sm:w-auto min-h-[50px] px-6 sm:px-7 rounded-full font-bold text-xs uppercase tracking-widest paper-btn-dark inline-flex items-center justify-center gap-2 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+              >
+                <BookOpen className="w-4 h-4 shrink-0" strokeWidth={2} />
+                <span>{statusText.continueCta}</span>
+              </Link>
             </div>
-            <Link
-              to={`${getStoryLink(resumeReading.id, resumeReading.title)}`}
-              className="block font-serif font-bold text-xs sm:text-sm truncate leading-snug hover:opacity-80 transition-opacity duration-200"
-            >
-              <TranslatedText text={resumeReading.title} />
-            </Link>
-            <div
-              className="mt-1 max-w-[160px] h-1 rounded-full bg-black/10 dark:bg-white/15 overflow-hidden"
-              aria-hidden="true"
-            >
-              <div
-                className="h-full w-full origin-left bg-[#1A1A1A] dark:bg-[#F5F5F0] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                style={{ transform: `scaleX(${resumeReading.progress})` }}
+          ) : (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="flex items-center gap-3.5 sm:gap-4 flex-1 min-w-0">
+                <div className="w-14 sm:w-16 aspect-[2/3] rounded-xl bg-black/5 dark:bg-white/10 flex items-center justify-center shrink-0">
+                  <BookOpen
+                    className="w-6 h-6 opacity-45 shrink-0"
+                    strokeWidth={1.75}
+                  />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <p className="text-[10px] font-bold uppercase tracking-widest opacity-55">
+                    {statusText.progressLabel}
+                  </p>
+                  <h2 className="font-serif font-bold text-lg sm:text-xl leading-snug">
+                    {statusText.emptyTitle}
+                  </h2>
+                  <p className="text-xs sm:text-sm opacity-65 leading-relaxed">
+                    {statusText.emptyDesc}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('library');
+                  const target = document.getElementById('home-library');
+                  if (target) {
+                    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }
+                  window.setTimeout(() => {
+                    topSearchInputRef.current?.focus();
+                  }, 120);
+                }}
+                className="w-full sm:w-auto min-h-[50px] px-6 sm:px-7 rounded-full font-bold text-xs uppercase tracking-widest paper-btn-dark inline-flex items-center justify-center gap-2 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+              >
+                <Search className="w-4 h-4 shrink-0" strokeWidth={2} />
+                <span>{statusText.exploreCta}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Persistent Search Input alongside Reading Status */}
+          <div className="pt-3 border-t border-black/10 dark:border-white/10">
+            <div className="relative w-full flex items-center rounded-full bg-black/[0.04] dark:bg-white/[0.06] border border-black/10 dark:border-white/10 min-h-[44px] focus-within:ring-2 focus-within:ring-[#1A1A1A]/35 dark:focus-within:ring-[#F5F5F0]/35 transition-shadow duration-200">
+              <Search
+                className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-55 pointer-events-none shrink-0"
+                strokeWidth={1.85}
               />
+              <input
+                ref={topSearchInputRef}
+                type="search"
+                placeholder={t('searchPlaceholder')}
+                value={searchQuery || ''}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (activeTab !== 'library' && e.target.value.trim()) {
+                    setActiveTab('library');
+                  }
+                }}
+                aria-label={t('searchPlaceholder')}
+                className="w-full min-h-[44px] pl-11 pr-11 py-2 bg-transparent rounded-full focus:outline-none text-xs sm:text-sm placeholder:text-stone-500/80 dark:placeholder:text-stone-400/80 placeholder:opacity-100 [&::-webkit-search-cancel-button]:hidden"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label={t('close')}
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full opacity-60 hover:opacity-100 transition-opacity duration-200"
+                >
+                  <X className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+                </button>
+              )}
             </div>
           </div>
+        </div>
 
-          <Link
-            to={`${getStoryLink(resumeReading.id, resumeReading.title)}`}
-            className="min-h-[44px] px-3 sm:px-4 rounded-full font-bold text-[10px] uppercase tracking-widest paper-btn-dark inline-flex items-center justify-center gap-1.5 shrink-0"
-          >
-            <BookOpen className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
-            <span className="hidden sm:inline">{t('continueReading')}</span>
-          </Link>
-        </section>
-      )}
+        {/* Real Recent Readings Strip (only rendered when real history items exist) */}
+        {recentReadings.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <h3 className="text-[10px] font-bold uppercase tracking-widest opacity-60 inline-flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                {statusText.recentReadings}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className="text-[10px] font-bold uppercase tracking-wider opacity-60 hover:opacity-100 transition-opacity duration-200 min-h-[32px] px-1"
+              >
+                {t('history')}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+              {recentReadings.map((item) => (
+                <Link
+                  key={item.id}
+                  to={`${getStoryLink(item.id, item.title)}`}
+                  className="paper-card rounded-2xl p-2.5 sm:p-3 flex items-center gap-3 min-w-0 group hover:-translate-y-0.5 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1A1A]/40 dark:focus-visible:ring-[#F5F5F0]/40"
+                >
+                  <div className="w-10 aspect-[2/3] rounded-lg overflow-hidden shrink-0 bg-[#EAE8E2] dark:bg-[#2A2A2A] feed-cover-frame">
+                    <BookCoverImage
+                      src={item.coverImage}
+                      alt={item.title}
+                      title={item.title}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <p className="font-serif font-bold text-xs sm:text-sm truncate leading-snug group-hover:opacity-80 transition-opacity duration-200">
+                      <TranslatedText text={item.title} />
+                    </p>
+                    <div className="flex items-center justify-between gap-2 text-[9px] uppercase font-bold tracking-wider opacity-55">
+                      <span className="truncate">
+                        {item.isCompleted
+                          ? statusText.completedLabel
+                          : t('pageOf', {
+                              page: item.pageIndex + 1,
+                              total: item.totalPages,
+                            })}
+                      </span>
+                      <span className="font-mono shrink-0">{item.percent}%</span>
+                    </div>
+                    <div
+                      className="w-full h-1 rounded-full bg-black/10 dark:bg-white/15 overflow-hidden"
+                      aria-hidden="true"
+                    >
+                      <div
+                        className="h-full w-full origin-left bg-[#1A1A1A] dark:bg-[#F5F5F0]"
+                        style={{ transform: `scaleX(${item.progress})` }}
+                      />
+                    </div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
 
       <div
         id="home-library"
@@ -1150,34 +1419,9 @@ export function Home() {
 
       {activeTab === 'library' && (
         <>
-          {/* Compact pill search + horizontal scrollable filter/sort chips */}
+          {/* Sort chips + horizontal scrollable filter chips (search moved into persistent top block) */}
           <div className="mb-4 sm:mb-5 space-y-2">
             <div className="flex flex-col md:flex-row md:items-center gap-2.5">
-              <div className="relative flex-1 md:max-w-md flex items-center rounded-full paper-card min-h-[44px] focus-within:ring-2 focus-within:ring-[#1A1A1A]/35 dark:focus-within:ring-[#F5F5F0]/35 transition-shadow duration-200">
-                <Search
-                  className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 opacity-50 pointer-events-none shrink-0"
-                  strokeWidth={1.85}
-                />
-                <input
-                  type="search"
-                  placeholder={t('searchPlaceholder')}
-                  value={searchQuery || ''}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  aria-label={t('searchPlaceholder')}
-                  className="w-full min-h-[44px] pl-11 pr-11 py-2 bg-transparent rounded-full focus:outline-none text-xs sm:text-sm placeholder:text-stone-500/80 dark:placeholder:text-stone-400/80 placeholder:opacity-100 [&::-webkit-search-cancel-button]:hidden"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    aria-label={t('close')}
-                    className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full opacity-60 hover:opacity-100 transition-opacity duration-200"
-                  >
-                    <X className="w-4 h-4 shrink-0" strokeWidth={1.85} />
-                  </button>
-                )}
-              </div>
-
               <div
                 className="flex items-center gap-2 shrink-0"
                 role="group"
